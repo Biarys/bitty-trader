@@ -121,7 +121,8 @@ aggregate -> `Portfolio` -> `build_trade_list` -> `BacktestResult`.
    `logic`/`postprocessing` callables and returns a `SingleAssetResult`. `SparkEngine` reuses
    that same function inside an RDD `map`, extracting the callables off `self.bt` first so the
    whole `Backtest` object is never serialized. Any new per-asset state must be threaded
-   through as an argument, not stashed on `self`, or Spark mode breaks.
+   through as an argument, not stashed on `self`, or Spark mode breaks. Spark needs Java (17, 21 or 25).
+   Its workers use the Python that runs the backtest, unless `PYSPARK_PYTHON` is set, as a cluster needs.
 3. **Signals** ([Backtest/processing.py](Backtest/processing.py)) - `generate_trade_signals`
    turns raw boolean conditions into edge-triggered signals, applies the `*_delay` shifts, and
    merges long and short legs into `all_merged` (a `Long` and a `Short` column holding

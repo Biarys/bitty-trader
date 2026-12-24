@@ -1,5 +1,7 @@
 from abc import ABC, abstractmethod
 import logging
+import os
+import sys
 import pandas as pd
 
 from Backtest.processing import Repeater, Cond, SingleAssetResult, generate_trade_signals, match_trans_prices, match_entry_ranks, generate_trades
@@ -157,6 +159,12 @@ class PandasEngine(Engine):
             raise
 
 class SparkEngine(Engine):
+    def __init__(self, backtest_instance):
+        super().__init__(backtest_instance)
+        # Spark starts its workers with "python3", which a venv on Windows doesn't have, so they would
+        # use another Python. On a cluster set PYSPARK_PYTHON to the path the other machines have.
+        os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
+
     def run(self, data, members=None):
         """
         Runs the backtest logic over all assets in data using PySpark.
