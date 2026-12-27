@@ -9,6 +9,9 @@ A run is asked for with a spec, plain JSON that is enough to repeat it:
      "params": {"fast": 10},                         # see strategy_params
      "data": {"reader": "csv_files", "path": "Tests/MultiCharts/data"}}
 
+A finished walk-forward test (see optimizations.py) is saved as a run too. Its spec also has
+walk_forward: the test's options, and varied, the names of the values that changed on the way.
+
 Each run gets a folder, runs/<id>/:
 
     spec.json        the spec, with every Settings field filled in
@@ -264,17 +267,40 @@ def _execute(spec, folder):
             setattr(run, name, value)
         result = run.run(ReaderFactory(spec["data"]["reader"], spec["data"]["path"]))
 
-        result.trade_list.to_csv(os.path.join(folder, "trades.csv"), index=False)
-        statistics = result.statistics
-        equity = pd.DataFrame({"Equity": result.portfolio.equity_curve, "Benchmark": statistics.benchmark,
-                               "Drawdown_pct": statistics.drawdown["Drawdown_pct"]})
-        equity.rename_axis(C.DATE).to_csv(os.path.join(folder, "equity.csv"))
-        _write_json(os.path.join(folder, "statistics.json"), _summary_json(statistics.summary))
-        if result.universe is not None:
-            result.universe.to_csv(os.path.join(folder, "universe.csv"))
+        _save_result(folder, result)
         _set_status(folder, DONE, finished=_now())
     except Exception:
         _set_status(folder, FAILED, finished=_now(), error=traceback.format_exc())
+
+
+def _save_result(folder, result):
+    result.trade_list.to_csv(os.path.join(folder, "trades.csv"), index=False)
+    statistics = result.statistics
+    equity = pd.DataFrame({"Equity": result.portfolio.equity_curve, "Benchmark": statistics.benchmark,
+                           "Drawdown_pct": statistics.drawdown["Drawdown_pct"]})
+    equity.rename_axis(C.DATE).to_csv(os.path.join(folder, "equity.csv"))
+    _write_json(os.path.join(folder, "statistics.json"), _summary_json(statistics.summary))
+    if result.universe is not None:
+        result.universe.to_csv(os.path.join(folder, "universe.csv"))
+
+
+def save_finished_run(runs, spec, result, job):
+    """
+    Saves the BacktestResult of a walk-forward test as a run in the folder runs, so the page can show
+    it like any other. job is the folder of the walk-forward test, whose code it takes. Returns the id.
+    """
+    run_id = uuid.uuid4().hex[:12]
+    folder = os.path.join(runs, run_id)
+    os.makedirs(folder)
+    _write_json(os.path.join(folder, "spec.json"), spec)
+    _save_result(folder, result)
+    status = _read_json(os.path.join(job, "status.json"))
+    if os.path.exists(os.path.join(job, "strategy.txt")):
+        shutil.copyfile(os.path.join(job, "strategy.txt"), os.path.join(folder, "strategy.txt"))
+    # last, since a folder without a status isn't listed yet
+    _set_status(folder, DONE, id=run_id, created=_now(), started=status.get("started"), finished=_now(),
+                code=status.get("code"), code_file=status.get("code_file"))
+    return run_id
 
 
 def _save_code(folder, strategy):

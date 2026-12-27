@@ -120,8 +120,12 @@ const timeKey = time => typeof time === "object"
     ? `${time.year}-${String(time.month).padStart(2, "0")}-${String(time.day).padStart(2, "0")}` : time;
 
 // a run's values that differ from the defaults, as /api/runs gives them
-const changedValues = run =>
-    Object.entries({ ...run.params, ...run.settings }).map(([name, value]) => `${name}=${value}`).join(", ") || "defaults";
+const changedValues = run => {
+    const values = Object.entries({ ...run.params, ...run.settings }).map(([name, value]) => `${name}=${value}`);
+    const test = run.walk_forward;
+    if (test) values.unshift(`walk-forward of ${test.varied.join(" and ")}, ${test.train_months}/${test.test_months} months`);
+    return values.join(", ") || "defaults";
+};
 
 /*
 Fills table with the runs of /api/runs. Each has a checkbox to compare it: chosen is a Set of run

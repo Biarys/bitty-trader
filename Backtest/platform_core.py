@@ -48,7 +48,7 @@ class Backtest():
         """
         return conditions
 
-    def run(self, data, universe=None):
+    def run(self, data, universe=None, start=None, close_at_end=False):
         """
         Runs the strategy over all assets of the reader and returns a BacktestResult.
         universe is a ready universe, such as result.universe of an earlier run or index members.
@@ -63,6 +63,11 @@ class Backtest():
         Saved and read back as CSV:
             result.universe.to_csv(path)
             universe = pd.read_csv(path, index_col=0, parse_dates=True)
+
+        start is the date trading begins, a Timestamp. The bars before it are only history for the
+        indicators and aren't in the result. A condition that is already true at start gives a
+        signal there. close_at_end closes positions at each asset's last close instead of leaving
+        them open. Walk-forward tests use both (Backtest/walk_forward.py).
         """
         logger.info(f"Running backtest '{self.name}'.")
         self._warn_same_bar_open()
@@ -72,7 +77,7 @@ class Backtest():
                 for name in data.data:
                     data.data[name] = prepare_data(data.data, name, runs_at, self.settings.use_complete_candles_only)
 
-            portfolio, trade_list, members = self._run_portfolio(data, universe)
+            portfolio, trade_list, members = self._run_portfolio(data, universe, start, close_at_end)
             logger.info(f"Backtest '{self.name}' finished.")
         except Exception as e:
             logger.exception(e)
@@ -149,14 +154,14 @@ class Backtest():
             logger.warning(f"the universe leaves out {len(missing_assets)} assets and {missing_bars} bars "
                            f"of others, so they are not members: {list(missing_assets)[:5]}")
 
-    def _run_portfolio(self, data, universe=None):
+    def _run_portfolio(self, data, universe=None, start=None, close_at_end=False):
         """
         Processes every asset, then runs the portfolio. Returns the Portfolio, the trade list and
         the universe (None without one).
         """
         logger.info("Backtester started!")
         members = self._members(data, universe)
-        results = self.engine.run(data, members) # get data for single assets
+        results = self.engine.run(data, members, start, close_at_end) # get data for single assets
         if members is not None:
             self._warn_missing(members, results["close"])
 

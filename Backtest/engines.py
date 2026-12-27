@@ -51,8 +51,8 @@ class Engine(ABC):
         logger.info(f"{self.__class__.__name__} initialized from engine.")
 
     @abstractmethod
-    def run(self, data, members=None):
-        """members is the universe (dates x assets, booleans), or None"""
+    def run(self, data, members=None, start=None, close_at_end=False):
+        """members is the universe (dates x assets, booleans), or None. The rest is as for Backtest.run"""
         pass
 
     @abstractmethod
@@ -61,7 +61,7 @@ class Engine(ABC):
         pass
 
 class PandasEngine(Engine):
-    def run(self, data, members=None):
+    def run(self, data, members=None, start=None, close_at_end=False):
         """
         Runs the backtest logic over all assets in data and aggregates results.
         Returns a dictionary containing the aggregated metrics.
@@ -72,7 +72,8 @@ class PandasEngine(Engine):
             logger.info(f"Processing {name} with PandasEngine.")
             _current_asset_tuple = data.read_data(name)
             res = PandasEngine._processing(_current_asset_tuple, self.bt.settings, self.bt.logic, self.bt.postprocessing,
-                                           self.bt.custom_stop_size, _member(members, _current_asset_tuple[0]))
+                                           self.bt.custom_stop_size, _member(members, _current_asset_tuple[0]),
+                                           start=start, close_at_end=close_at_end)
             results.append(res)
                 
         return _aggregate_results(results)
@@ -99,7 +100,7 @@ class PandasEngine(Engine):
 
     @staticmethod
     def _processing(data, settings, logic_func, postprocessing_func, custom_stop_size=None, member=None,
-                    keep_plots=False): #for single asset
+                    keep_plots=False, start=None, close_at_end=False): #for single asset
         """
         Pure function:
         Loop through files -> Generate signals -> Find transaction prices -> Match buys and sells
@@ -107,6 +108,8 @@ class PandasEngine(Engine):
         member is the asset's universe column, added to its prices as C.IN_UNIVERSE before logic.
         keep_plots returns what logic gave to cond.plot. A backtest doesn't use it, so it leaves
         it out and doesn't hold every asset's lines in memory.
+        Bars before start are only history for the indicators: nothing trades on them and they aren't
+        in the result. close_at_end closes an open position at the asset's last close.
         """
         name = data[0]
         current_asset = data[1]
@@ -127,7 +130,12 @@ class PandasEngine(Engine):
             local_cond._combine() # combine all conds into all
             ################################
 
-            rep = Repeater(current_asset, name, local_cond.all_, local_cond.stops, local_cond.targets, settings)
+            if start is not None:
+                # as if the conditions began at start: one that is already true gives a signal there
+                local_cond.all_ = local_cond.all_ & (current_asset.index >= start)[:, None]
+
+            rep = Repeater(current_asset, name, local_cond.all_, local_cond.stops, local_cond.targets, settings,
+                           close_at_end)
 
             # find trade_signals and trans_prices for an asset
             all_merged, bar_exits = generate_trade_signals(rep)
@@ -147,6 +155,10 @@ class PandasEngine(Engine):
                 entry_rank=match_entry_ranks(rep, local_cond.rank, trans_prices_dict)
             )
 
+            if start is not None:
+                res.close = res.close[res.close.index >= start]
+                res.price_fluctuation_dollar = res.price_fluctuation_dollar[res.price_fluctuation_dollar.index >= start]
+
             if keep_plots:
                 res.plots = local_cond.plots
 
@@ -165,7 +177,7 @@ class SparkEngine(Engine):
         # use another Python. On a cluster set PYSPARK_PYTHON to the path the other machines have.
         os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
 
-    def run(self, data, members=None):
+    def run(self, data, members=None, start=None, close_at_end=False):
         """
         Runs the backtest logic over all assets in data using PySpark.
         Distributes data using RDDs to reuse the pure `_processing` function.
@@ -201,6 +213,8 @@ class SparkEngine(Engine):
                 postprocessing_func,
                 custom_size,
                 _member(members, _current_asset_tuple[0]),
+                start=start,
+                close_at_end=close_at_end,
             )
             
         # Execute on cluster

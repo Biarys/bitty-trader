@@ -19,6 +19,7 @@ sys.path.append(sys.path[0] + "/..")
 from Backtest.data_reader import ReaderFactory
 from Backtest.optimizer import optimize
 from Backtest.settings import Settings
+from Backtest.walk_forward import walk_forward
 from main import StrategySMALong
 from Middleware import app
 from Middleware.optimizations import MAX_COMBINATIONS, OptimizationService
@@ -152,6 +153,67 @@ class TestOptimizations(unittest.TestCase):
             with self.subTest(grid=str(grid)[:50]), self.assertRaises(ValueError):
                 service.submit({**SPEC, "grid": grid})
         self.assertEqual(os.listdir(self.folder), [])
+
+    def test_a_walk_forward_test(self):
+        options = {"train_months": 240, "test_months": 120, "sort_by": "Sharpe", "anchored": True}
+        StrategySMALong30 = type("StrategySMALong30", (StrategySMALong,), {"slow": 30})
+        expected = walk_forward(StrategySMALong30, ReaderFactory(DATA["reader"], DATA["path"]), GRID,
+                                settings=Settings(buy_on="Open", buy_delay=1), **options)
+        body = {"strategy": "SMA long", "settings": SPEC["settings"], "params": SPEC["params"], "grid": GRID}
+        job_id = self.client.post("/api/optimizations", json={**body, "walk_forward": options}).get_json()["id"]
+        job = self.client.get(f"/api/optimizations/{job_id}").get_json()
+        self.assertEqual(job["state"], "done", job.get("error"))
+        total = 5 * len(expected.windows)
+        self.assertEqual((job["progress"], job["total"], job["walk_forward"], job["rows"]), (total, total, options, []))
+        self.assertEqual(len(job["windows"]), len(expected.windows))
+        for window, (_, row) in zip(job["windows"], expected.windows.iterrows()):
+            self.assertEqual(window["test"], [f"{row['Test start']:%Y-%m-%d}", f"{row['Test end']:%Y-%m-%d}"])
+            self.assertEqual(window["train"], [f"{row['Train start']:%Y-%m-%d}", f"{row['Train end']:%Y-%m-%d}"])
+            self.assertEqual(window["values"], {name: row[name] for name in GRID})
+            self.assertEqual(set(window["statistics"]), {statistic["name"] for statistic in job["window_statistics"]})
+            for name, value in window["statistics"].items():
+                self.assertAlmostEqual(value, row[name])
+
+        # the joined test periods are a run
+        run = self.client.get(f"/api/runs/{job['run']}").get_json()
+        self.addCleanup(shutil.rmtree, os.path.join(self.runs, job["run"]))
+        self.assertEqual((run["state"], run["code_changed"], run["walk_forward"]),
+                         ("done", False, {**options, "varied": ["fast", "pct_invest"]}))
+        for name, value in expected.result.statistics.summary["All"].dropna().items():
+            self.assertAlmostEqual(run["statistics"]["All"][name], value, msg=name)
+        for path in ("trades?symbol=AAPL", "equity", "report", "symbols", "code"):
+            self.assertEqual(self.client.get(f"/api/runs/{job['run']}/{path}").status_code, 200, path)
+        self.assertEqual(self.client.get("/api/runs").get_json()[0]["walk_forward"]["varied"], ["fast", "pct_invest"])
+
+    def test_a_walk_forward_test_in_a_process_can_be_stopped(self):
+        service = OptimizationService(self.folder, 2, tempfile.mkdtemp(dir=self.folder))
+        options = {"train_months": 120, "test_months": 12}
+        job_id = service.submit({**SPEC, "params": {}, "grid": LONG_GRID, "walk_forward": options})
+        self.wait(service, job_id, lambda: service.status(job_id).get("progress", 0) > 0)
+        service.stop(job_id)
+        self.wait(service, job_id, lambda: service.status(job_id)["state"] != "running", seconds=20)
+        self.assertEqual(service.status(job_id)["state"], "stopped", service.status(job_id).get("error"))
+        self.assertEqual((service.windows(job_id), os.listdir(service.runs)), ([], []))
+        # and one that finishes
+        job_id = service.submit({**SPEC, "grid": {"fast": [5, 10]}, "walk_forward": {"train_months": 300, "test_months": 300}})
+        self.wait(service, job_id, lambda: service.status(job_id)["state"] not in ("queued", "running"))
+        self.assertEqual(service.status(job_id)["state"], "done", service.status(job_id).get("error"))
+        self.assertEqual(os.listdir(service.runs), [service.status(job_id)["run"]])
+
+    def test_bad_walk_forward_tests(self):
+        service = OptimizationService(self.folder, 0, self.folder)
+        good = {"train_months": 60, "test_months": 12}
+        for options in ({}, 5, {"train_months": 60}, {**good, "test_months": 0}, {**good, "test_months": 1.5},
+                        {**good, "sort_by": "Nope"}, {**good, "anchored": 1}, {**good, "nope": 1}):
+            with self.subTest(options), self.assertRaises(ValueError):
+                service.submit({**SPEC, "walk_forward": options})
+        with self.assertRaises(ValueError):
+            service.submit({**SPEC, "grid": {"start_amount": [1, 2]}, "walk_forward": good})
+        self.assertEqual(os.listdir(self.folder), [])
+        # known only once the prices are read
+        job_id = service.submit({**SPEC, "walk_forward": {**good, "train_months": 1200}})
+        self.assertEqual(service.status(job_id)["state"], "failed")
+        self.assertTrue(service.status(job_id)["error"].startswith("the prices go from"))
 
     def test_the_api(self):
         body = {"strategy": "SMA long", "settings": SPEC["settings"], "params": SPEC["params"], "grid": GRID}

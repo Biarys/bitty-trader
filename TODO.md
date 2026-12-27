@@ -84,7 +84,7 @@ earlier items unblock or de-risk later ones.
 - [x] **Optimizer**: grid search in [Backtest/optimizer.py](Backtest/optimizer.py), checked against
       MultiCharts run 16.
   - [ ] Random search.
-  - [ ] Walk-forward.
+  - [x] Walk-forward, in `Backtest/walk_forward.py` and under Optimize on the page.
   - [ ] Preloaded vs direct reading: `optimize` reads every asset up front and sends the prices
         to each worker, so memory holds workers + 1 copies of the universe. A `preload=False`
         option would pass the file reader instead, so each run reads one asset at a time, like

@@ -89,7 +89,9 @@ or settings, at most 1000 combinations) and saves it in `runs/optimizations/<id>
 ([Middleware/optimizations.py](Middleware/optimizations.py)). One runs at a time, in a process of its own that uses
 `BT_OPTIMIZE_WORKERS` workers (default 4, 0 runs inside the request) and adds a line to `results.jsonl` per
 combination. It stops when the server closes its pipe, so `/stop` and a server that ends both stop it. The page
-shows a table, a heatmap when two values vary, and a click puts a combination in the form.
+shows a table, a heatmap when two values vary, and a click puts a combination in the form. With `walk_forward`
+`{train_months, test_months, sort_by, anchored}` in the body it is a walk-forward test: the page shows its windows, and
+the joined test periods are saved as a run (`walk_forward` in its spec).
 **Live preview**: the chart draws the shown symbol's `cond.plot` lines and its signals from the code on
 disk, without a backtest. `POST /api/preview` runs [Middleware/preview.py](Middleware/preview.py) in a
 new Python process (about 1 s), which calls `PandasEngine._processing(keep_plots=True)`; a code error
@@ -157,13 +159,21 @@ aggregate -> `Portfolio` -> `build_trade_list` -> `BacktestResult`.
 
 **Optimizer** ([Backtest/optimizer.py](Backtest/optimizer.py)) - `optimize(Strategy, reader,
 {"fast": [5, 10], "pct_invest": [0.1, 0.2]}, settings=..., sort_by="Net profit", workers=None)`
-runs every combination and returns one row per combination with the `summary["All"]` statistics.
+runs every combination and returns one row per combination with the `summary["All"]` statistics. The best
+comes first: the highest value, or the lowest for `LOWEST_IS_BEST` in `statistics.py`, as in a walk-forward.
 A parameter is a `Settings` field (changed with `replace`) or an attribute the strategy class
 sets, such as `fast = 5`, which `logic` reads as `self.fast`. The prices are read once; with
 `workers` the runs go to a process pool, so the strategy class must be importable.
 `universe=result.universe` gives every run the same universe, so it isn't scored again for each
 combination; `universe_size` can't be a parameter then. `run_grid` is the same search as a generator, a result
 as each combination finishes, which the web app uses.
+
+**Walk-forward** ([Backtest/walk_forward.py](Backtest/walk_forward.py)) - `walk_forward(Strategy, reader, params,
+train_months=60, test_months=12, settings=..., sort_by="Net profit", anchored=False, workers=None)` optimizes on
+each training period and trades the test period after it with the best values. Returns `windows` (a row per
+window), `training` (every combination) and `result`, a `BacktestResult` of the joined test periods. It is
+built on `run(reader, start=date, close_at_end=True)`: bars before `start` are only history for the indicators, and
+open positions close at the last close, with costs. Each test period starts with the money the last one ended with.
 
 ### Writing a strategy
 

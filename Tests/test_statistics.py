@@ -260,6 +260,14 @@ class TestSmallCases(unittest.TestCase):
         self.assertAlmostEqual(stats["Max drawdown pct"], -0.2)
         self.assertEqual(stats["Longest drawdown days"], 3)
 
+    def test_calmar(self):
+        # 21% in 365 days, with a drawdown of 10%
+        dates = ["2020-01-01", "2020-06-01", "2020-07-01", "2020-12-31"]
+        self.assertAlmostEqual(self.equity_statistics([100, 120, 108, 121], dates).summary.loc["Calmar", "All"], (1.21 ** (365.25 / 365) - 1) / 0.1)
+        self.assertAlmostEqual(self.equity_statistics([100, 90, 80, 80], dates).summary.loc["Calmar", "All"], (0.8 ** (365.25 / 365) - 1) / 0.2)
+        self.assertEqual(self.equity_statistics([100, 110, 115, 121], dates).summary.loc["Calmar", "All"], np.inf)
+        self.assertTrue(np.isnan(self.equity_statistics([100] * 4, dates).summary.loc["Calmar", "All"]))
+
     def test_drawdown_still_open_at_the_end(self):
         stats = self.equity_statistics([100, 90, 95, 99], pd.date_range("2020-01-01", periods=4)).summary["All"]
         self.assertEqual(stats["Longest drawdown days"], 3)
@@ -274,7 +282,7 @@ class TestSmallCases(unittest.TestCase):
         stats = s.statistics.summary["All"]
         for name in ("Net profit", "Trades", "Total return", "CAGR", "Max drawdown", "Longest drawdown days", "Time in market"):
             self.assertEqual(stats[name], 0, name)
-        for name in ("Win rate", "Profit factor", "Sharpe", "Average trade"):
+        for name in ("Win rate", "Profit factor", "Sharpe", "Calmar", "Average trade"):
             self.assertTrue(np.isnan(stats[name]), name)
         self.assertEqual(len(s.statistics.by_symbol), 0)
         self.assertIn("Net profit", repr(s.statistics))

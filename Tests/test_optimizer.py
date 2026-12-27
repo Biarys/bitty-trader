@@ -68,6 +68,11 @@ class TestOptimizer(unittest.TestCase):
         self.assertAlmostEqual(result["Net profit"][1], 2 * result["Net profit"][0])
         self.assertEqual(result["Trades"][0], result["Trades"][1])
 
+    def test_lowest_fees_first(self):
+        settings = Settings(**AT_NEXT_OPEN, **TEN_SHARES, commission_per_share=0.01)
+        result = optimize(Cross, self.reader, {"fast": [5, 15]}, settings, sort_by="Fees")
+        self.assertLess(result["Fees"][0], result["Fees"][1])
+
     def test_a_given_universe_is_used_by_every_run(self):
         reader = ReaderFactory("csv_files", accounting.data_path())
         grid = {"pct_invest": [0.2, 0.4]}

@@ -30,7 +30,7 @@ In `Tests/MultiCharts`. Pick the run with the `RunNo` input.
 | [tests.txt](Tests/MultiCharts/tests.txt) | 1-6, 11, 12. Also 13a (`RunNo` 2) and 13b (`RunNo` 3), with slippage |
 | [tests2.txt](Tests/MultiCharts/tests2.txt) | 7, no `RunNo` |
 | [tests3.txt](Tests/MultiCharts/tests3.txt) | 8, 9, 10 |
-| [tests4.txt](Tests/MultiCharts/tests4.txt) | 15, 17, 19. 16 with `RunNo` 2. `RunNo` 3 checks it against run 3 |
+| [tests4.txt](Tests/MultiCharts/tests4.txt) | 15, 17, 19. 16 and 20 with `RunNo` 2. `RunNo` 3 checks it against run 3 |
 
 For run 9 put the stocks in alphabetical order in Portfolio Trader. The script looks for names like
 `AA`, but the exports call it `AA.US`, so the order of the list decides.
@@ -49,8 +49,8 @@ For run 9 put the stocks in alphabetical order in Portfolio Trader. The script l
 
 ## 1. Current features
 
-All 16 are exported and compared in `test_multicharts.py`, except run 16, which is in
-`test_optimizer.py`. A tick means they match.
+All 17 are exported and compared in `test_multicharts.py`, except run 16, which is in
+`test_optimizer.py`, and run 20, in `test_walk_forward.py`. A tick means they match.
 
 - [x] **1. Close fills.** SMA cross, filled at the close of the signal bar.
       Checks signals, reversals and the trade still open at the end.
@@ -95,6 +95,14 @@ All 16 are exported and compared in `test_multicharts.py`, except run 16, which 
       instead of trades. Net profit, gross profit and loss, profit factor and the numbers of
       trades, wins and losses match for all 9 pairs. Its trade counts leave out the trade still
       open at the end, like ours, and include break-even trades, which are neither wins nor losses.
+- [x] **20. Walk-forward.** Run 16's grid on AAPL from 1990, 2520 bars in-sample and 1260
+      out-of-sample, not anchored, best by net profit. Made with `tests4.txt`, `RunNo` 2,
+      `MaxBarsBack` 30. `walk_forward_AAPL.csv` has a row per segment, taken from the `WFResults`
+      block of the report. The chosen pairs, profits and numbers of trades match for all 6 segments
+      (`test_walk_forward.py`), after two differences are taken out: MultiCharts leaves out the
+      trade still open at the end of a period, where we close and count it, and the script needs
+      `SlowLen` bars of each period before its first signal. It counts segments back from the last
+      bar, so the first bars can be left over; we count from the first bar.
 
 ## 2. Future features
 

@@ -654,11 +654,12 @@ class TestChartPage(unittest.TestCase):
         self.assertEqual(cell.evaluate("cell => cell.style.backgroundColor"), "rgb(14, 61, 126)")
 
         # another statistic, then lowest first
+        headers = [text.rstrip(" \u25bc\u25b2") for text in self.page.locator("#results th").all_text_contents()]
         self.page.click("#results th button:has-text('Trades')")
         self.assertIn("Trades by fast", self.text("#heatmap caption"))
         self.page.click("#results th button:has-text('Trades')")
         fewest = min(row["statistics"]["Trades"] for row in job["rows"])
-        self.assertEqual(first.locator("td").nth(8).text_content(), f"{fewest:,.0f}")
+        self.assertEqual(first.locator("td").nth(headers.index("Trades")).text_content(), f"{fewest:,.0f}")
 
         # a click puts the values in the form and shows their preview
         values = {name: int(first.locator("td").nth(i).text_content()) for i, name in enumerate(("fast", "slow"))}
@@ -676,6 +677,42 @@ class TestChartPage(unittest.TestCase):
         self.page.select_option("#optimizations", job["id"])
         self.wait_for_text("#optimize-status", "done, 6 of 6")
         self.assertEqual(self.page.locator("#results tbody tr").count(), 6)
+
+    def test_a_walk_forward_test(self):
+        self.open("/chart?symbol=AAPL")
+        self.page.select_option("#strategy", "SMA long")
+        self.page.click("#optimizer summary")
+        self.assertFalse(self.page.locator("#walk-forward-box").is_visible())
+        self.page.check("#walk-forward")
+        self.grid_row(0, "fast", 5, 10, 5)
+        self.page.fill("#train-months", "0")
+        self.page.click("#optimize")
+        self.wait_for_text("#optimize-error", "whole numbers from 1 to 1200")
+        self.page.fill("#train-months", "240")
+        self.page.fill("#test-months", "120")
+        self.page.select_option("#walk-forward-by", "Sharpe")
+        self.page.click("#optimize")
+        self.wait_for_text("#optimize-status", "done, ")
+        job = self.api(f"/api/optimizations/{self.page.locator('#optimizations').input_value()}")
+        self.assertEqual(job["walk_forward"], {"train_months": 240, "test_months": 120, "sort_by": "Sharpe", "anchored": False})
+        table = self.page.locator("#windows tbody tr")
+        self.assertEqual(table.count(), len(job["windows"]))
+        window = job["windows"][1]
+        cells = table.nth(1).locator("td").all_text_contents()
+        self.assertEqual(cells[:3], [" to ".join(window["train"]), " to ".join(window["test"]), str(window["values"]["fast"])])
+        self.assertTrue(self.page.locator("#results-box").is_hidden())
+
+        # a click puts the window's values in the form
+        table.nth(1).locator("button").click()
+        self.wait_for_text("#run-status", "is in the form")
+        self.assertEqual(self.page.locator("#param-fast").input_value(), str(window["values"]["fast"]))
+
+        # the joined run
+        self.page.click("#windows-run")
+        self.wait_for_text("#run-status", "A walk-forward test")
+        self.assertEqual(self.query()["run"], [job["run"]] if isinstance(self.query()["run"], list) else job["run"])
+        self.page.click("#tab-runs")
+        self.assertIn("walk-forward of fast, 240/120 months", self.text(f'#runs tr[data-id="{job["run"]}"]'))
 
     def test_grid_values(self):
         self.open("/chart?symbol=AAPL")

@@ -47,7 +47,7 @@ def _exits_after_entry(settings):
 def _walk_bars(rep, buy, sell, short, cover):
     """
     Finds the exits caused by stops and the trades that open and close on one bar, and adds them
-    to the signals.
+    to the signals. With rep.close_at_end also the exit at the last bar's close.
 
     Where a stop sits depends on when the position was opened, and the next position depends on
     when the stop closed this one, so the bars are walked in order. Targets work the same way.
@@ -103,6 +103,13 @@ def _walk_bars(rep, buy, sell, short, cover):
             return max(open_[i], min(hit))
         return max(reached) if reached else None
 
+    if rep.close_at_end:
+        # nothing opens on the last bar. A reversal there still closes the old position
+        for side in (C.BUY, C.SHORT):
+            if entries[side][-1] and not exits[side][-1]:
+                exits[opposite[side]][-1] = True
+        entries[C.BUY][-1] = entries[C.SHORT][-1] = False
+
     held, levels, goals, bar_exits = None, [], [], []
     for i in range(len(rep.data)):
         enter = [side for side in (C.BUY, C.SHORT) if entries[side][i] and
@@ -150,6 +157,11 @@ def _walk_bars(rep, buy, sell, short, cover):
             levels = [tighter(now, level[i]) if trail else now
                       for now, (level, trail) in zip(levels, stops[held])]
 
+    if held and rep.close_at_end:
+        last = len(rep.data) - 1
+        bar_exits.append(BarExit(held, last, rep.data[C.CLOSE].iloc[last], late=enters_at_open, same_bar=False, stop=False))
+        exits[held][last] = True
+
     signals = (entries[C.BUY], exits[C.BUY], entries[C.SHORT], exits[C.SHORT])
     return [pd.Series(signal, index=rep.data.index) for signal in signals], bar_exits
 
@@ -183,7 +195,7 @@ def generate_trade_signals(rep):
     exits_after_entry = _exits_after_entry(rep.settings)
     same_bar_trades = ((exits_after_entry[C.BUY] and (buy & sell).any())
                        or (exits_after_entry[C.SHORT] and (short & cover).any()))
-    if rep.stops or rep.targets or same_bar_trades:
+    if rep.stops or rep.targets or same_bar_trades or rep.close_at_end:
         (buy, sell, short, cover), bar_exits = _walk_bars(rep, buy, sell, short, cover)
     # an entry cancelled by its own exit on the same bar must not close the other side
     buy = buy & ~sell
@@ -427,6 +439,8 @@ class Repeater:
     stops: list = field(default_factory=list)
     targets: list = field(default_factory=list)
     settings: Settings = field(default_factory=Settings)
+    # close what is still open at the last bar's close
+    close_at_end: bool = False
 
 @dataclass
 class Cond:

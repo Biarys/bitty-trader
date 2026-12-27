@@ -57,7 +57,7 @@ def _optimizations():
     with _making_service:
         service = current_app.extensions.get("bt_optimizations")
         if service is None or (service.folder, service.workers) != (folder, workers):
-            service = current_app.extensions["bt_optimizations"] = OptimizationService(folder, workers)
+            service = current_app.extensions["bt_optimizations"] = OptimizationService(folder, workers, config["BT_RUNS"])
     return service
 
 
@@ -294,7 +294,7 @@ def list_runs():
     Every run, newest first: [{id, state, created, started, finished, error, strategy, params,
     settings, statistics}]. Unlike /api/runs/<id>, settings has only the values that differ from
     the defaults, and statistics only a few of All's: [{name, value, unit}], null until the run is
-    done.
+    done. walk_forward is null, or the options of the walk-forward test the run is the result of.
     """
     service = _runs()
     runs = []
@@ -306,15 +306,16 @@ def list_runs():
             statistics = [{"name": name, "value": summary.get(name), "unit": UNITS[name]}
                           for name in _LISTED_STATISTICS]
         runs.append({**run, "strategy": _strategy_name(spec["strategy"]), "params": spec["params"],
-                     "settings": _changed_settings(spec["settings"]), "statistics": statistics})
+                     "settings": _changed_settings(spec["settings"]), "statistics": statistics,
+                     "walk_forward": spec.get("walk_forward")})
     return jsonify(runs)
 
 
 @app.route("/api/runs/<run_id>")
 def run_status(run_id):
     """
-    {id, state, created, started, finished, error, code, code_changed, strategy, settings, params},
-    and the summary statistics once done. strategy is its name in /api/strategies, or null if it
+    {id, state, created, started, finished, error, code, code_changed, strategy, settings, params,
+    walk_forward}, and the summary statistics once done. strategy is its name in /api/strategies, or null if it
     isn't listed. code_changed tells whether the strategy's file is different now, null for runs
     saved before this was kept.
     """
@@ -322,6 +323,7 @@ def run_status(run_id):
     status = service.status(run_id)
     spec = service.spec(run_id)
     status.update(strategy=_strategy_name(spec["strategy"]), settings=spec["settings"], params=spec["params"],
+                  walk_forward=spec.get("walk_forward"),
                   code_changed=status["code"] != code_hash(spec["strategy"]) if status.get("code") else None)
     if status["state"] == "done":
         status["statistics"] = service.statistics(run_id)
@@ -441,7 +443,7 @@ def run_symbols(run_id):
 
 
 # the statistics shown for each combination of an optimization, from the summary's All column
-_OPTIMIZED_STATISTICS = ("Net profit", "CAGR", "Max drawdown pct", "Sharpe", "Profit factor", "Win rate", "Trades",
+_OPTIMIZED_STATISTICS = ("Net profit", "CAGR", "Max drawdown pct", "Sharpe", "Calmar", "Profit factor", "Win rate", "Trades",
                          "Time in market")
 
 
@@ -454,13 +456,14 @@ def _grid(spec):
 def submit_optimization():
     """
     Starts a run for every combination of values: {strategy, settings, params, grid}, as for POST
-    /api/runs, and grid is {name: [values]}, a name being a param or a setting. Returns 202 with
+    /api/runs, and grid is {name: [values]}, a name being a param or a setting. With walk_forward,
+    {train_months, test_months, sort_by, anchored}, it is a walk-forward test. Returns 202 with
     {id} at once.
     """
     body = request.get_json(silent=True)
     spec = _spec(body)
     try:
-        job_id = _optimizations().submit({**spec, "grid": body.get("grid")})
+        job_id = _optimizations().submit({**spec, "grid": body.get("grid"), "walk_forward": body.get("walk_forward")})
     except (TypeError, ValueError) as error:
         abort(400, str(error))
     return jsonify(id=job_id), 202
@@ -475,7 +478,8 @@ def list_optimizations():
     for job in service.list_runs():
         spec = service.spec(job["id"])
         jobs.append({**job, "strategy": _strategy_name(spec["strategy"]), "params": spec["params"],
-                     "settings": _changed_settings(spec["settings"]), "grid": _grid(spec)})
+                     "settings": _changed_settings(spec["settings"]), "grid": _grid(spec),
+                     "walk_forward": spec.get("walk_forward")})
     return jsonify(jobs)
 
 
@@ -484,13 +488,20 @@ def optimization(job_id):
     """
     {id, state, created, started, finished, error, total, code_changed, strategy, params, settings,
     grid: [{name, values}], statistics: [{name, unit}], rows: [{values, statistics, error}]}. rows
-    are the combinations finished so far, in that order.
+    are the combinations finished so far, in that order. A walk-forward test has no rows, but
+    walk_forward: its options, windows: [{train, test, values, statistics}], window_statistics as
+    statistics, progress: the runs finished so far, and run: the id of its result, once it is done.
     """
     service = _optimizations()
     # the state first: once it is done, the rows read after it are complete
     status, spec = service.status(job_id), service.spec(job_id)
     rows = [{**row, "statistics": row["statistics"] and {name: row["statistics"].get(name) for name in _OPTIMIZED_STATISTICS}}
             for row in service.results(job_id)]
+    options = spec.get("walk_forward")
+    if options:
+        names = dict.fromkeys((options["sort_by"], "CAGR", "Total return"))
+        status.update(walk_forward=options, windows=service.windows(job_id), window_statistics=[
+            {"name": f"{period} {name}", "unit": UNITS[name]} for name in names for period in ("Train", "Test")])
     return jsonify({**status, "strategy": _strategy_name(spec["strategy"]), "params": spec["params"],
                     "settings": spec["settings"], "grid": _grid(spec), "rows": rows,
                     "statistics": [{"name": name, "unit": UNITS[name]} for name in _OPTIMIZED_STATISTICS],

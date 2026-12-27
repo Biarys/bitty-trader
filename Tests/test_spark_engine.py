@@ -79,6 +79,14 @@ class TestSparkMatchesPandas(unittest.TestCase):
     def test_universe(self):
         self.check(test_universe.TopMomentum, {**accounting.NEXT_OPEN_FILLS, "pct_invest": 0.4})
 
+    def test_a_window_of_the_prices(self):
+        reader = ReaderFactory("csv_files", accounting.data_path())
+        results = [ReversalWithStops("spark", settings=Settings(**accounting.NEXT_OPEN_FILLS, backtest_engine=engine)).run(
+            reader, start=pd.Timestamp("2012-01-01"), close_at_end=True) for engine in ("pandas", "spark")]
+        self.assertFalse((results[0].trade_list[C.DATE_EXIT] == "Open").any())
+        pd.testing.assert_frame_equal(results[1].trade_list, results[0].trade_list)
+        pd.testing.assert_series_equal(results[1].portfolio.equity_curve, results[0].portfolio.equity_curve)
+
     def test_custom_position_size(self):
         self.check(CustomSize, {"position_size_type": "custom"})
 

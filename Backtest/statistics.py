@@ -9,6 +9,7 @@ MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", 
 # 10%), ratio, count or days. A new statistic needs an entry here
 UNITS = {
     "Final equity": "money", "Total return": "pct", "CAGR": "pct", "Sharpe": "ratio", "Sortino": "ratio",
+    "Calmar": "ratio",
     "Max drawdown": "money", "Max drawdown pct": "pct", "Longest drawdown days": "days",
     "Time in market": "pct", "Net profit": "money", "Gross profit": "money", "Gross loss": "money",
     "Profit factor": "ratio", "Open profit": "money", "Fees": "money", "Trades": "count",
@@ -17,6 +18,9 @@ UNITS = {
     "Largest win": "money", "Largest loss": "money", "Average days held": "days", "Average MFE": "money",
     "Average MAE": "money", "Excess CAGR": "pct",
 }
+
+# the best value of these is the lowest one. Losses and drawdowns are negative, so there the highest is best
+LOWEST_IS_BEST = ("Longest drawdown days", "Fees")
 
 
 class Statistics:
@@ -140,14 +144,20 @@ def _equity_statistics(equity, drawdown, monthly, in_market, start_amount):
     mean = returns.mean() if known else np.nan
     downside = np.sqrt((returns.clip(upper=0) ** 2).mean())
     longest = _longest_drawdown(drawdown)
+    cagr = (max(final, 0) / start_amount) ** (1 / years) - 1 if years else np.nan
+    deepest = drawdown["Drawdown_pct"].min()
+    # floats can leave equity a tiny bit below its high. A gain without a drawdown is infinity, no gain is unknown
+    calmar = cagr / -deepest if deepest < -1e-9 else np.inf if cagr > 0 else np.nan
     return {
         "Final equity": final,
         "Total return": final / start_amount - 1,
-        "CAGR": (max(final, 0) / start_amount) ** (1 / years) - 1 if years else np.nan,
+        "CAGR": cagr,
         "Sharpe": _divide(mean, returns.std()) * np.sqrt(12),
         "Sortino": _divide(mean, downside) * np.sqrt(12),
+        # CAGR for each percent of the largest drawdown, over the whole run
+        "Calmar": calmar,
         "Max drawdown": drawdown["Drawdown"].min(),
-        "Max drawdown pct": drawdown["Drawdown_pct"].min(),
+        "Max drawdown pct": deepest,
         "Longest drawdown days": 0 if pd.isna(longest) else longest,
         "Time in market": np.mean(in_market),
     }

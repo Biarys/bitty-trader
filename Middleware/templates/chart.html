@@ -55,9 +55,13 @@
     #grid .values { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 0.5rem; }
     #grid .values > :only-child { grid-column: 1 / -1; }
     #grid label { font-size: 0.8rem; margin: 0.25rem 0 0; }
-    #results-box { max-height: 36rem; overflow: auto; }
-    #results tbody tr, #heatmap td[data-row] { cursor: pointer; }
-    #results td, #results th { padding: 0.15rem 0.75rem; }
+    #walk-forward-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 0 0.75rem; }
+    #walk-forward-fields label { font-size: 0.8rem; margin: 0.25rem 0 0; }
+    #walk-forward-fields .wide { grid-column: 1 / -1; }
+    #results-box, #windows-box { max-height: 36rem; overflow: auto; }
+    #results tbody tr, #windows tbody tr, #heatmap td[data-row] { cursor: pointer; }
+    #results td, #results th, #windows td, #windows th { padding: 0.15rem 0.75rem; }
+    #windows td { white-space: nowrap; }
     #results th button { font-weight: inherit; }
     #heatmap-box { overflow-x: auto; }
     #heatmap { border-collapse: separate; border-spacing: 2px; }
@@ -95,6 +99,23 @@
             <div id="grid"></div>
             <button id="grid-add" type="button" class="btn btn-outline-secondary btn-sm mt-2">Add a value to vary</button>
             <div id="grid-size" class="small text-muted mt-1"></div>
+            <label class="small mt-2 mb-0"><input id="walk-forward" type="checkbox"> Walk-forward test</label>
+            <div id="walk-forward-box" hidden>
+                <div class="small text-muted">
+                    Finds the best values on the training months, trades the test months after them, moves on and repeats.
+                    The result only has trades on prices the values weren't chosen on.
+                </div>
+                <div id="walk-forward-fields">
+                    <label>Training months<input id="train-months" type="number" min="1" max="1200" step="1" value="60" class="form-control form-control-sm"></label>
+                    <label>Test months<input id="test-months" type="number" min="1" max="1200" step="1" value="12" class="form-control form-control-sm"></label>
+                    <label class="wide" title="Calmar is CAGR divided by max drawdown. By a drawdown alone, values that hardly trade tend to win">Best by
+                        <select id="walk-forward-by" class="form-control form-control-sm">
+                            <option>Net profit</option><option>CAGR</option><option>Sharpe</option><option>Calmar</option><option>Profit factor</option><option>Win rate</option><option>Max drawdown pct</option><option>Longest drawdown days</option>
+                        </select>
+                    </label>
+                    <label class="wide" title="Otherwise every training period has the same length, and its start moves along"><input id="anchored" type="checkbox"> Always train from the first bar</label>
+                </div>
+            </div>
             <button id="optimize" type="button" class="btn btn-primary btn-sm btn-block mt-1">Optimize</button>
             <button id="optimize-stop" type="button" class="btn btn-outline-danger btn-sm btn-block mt-1" hidden>Stop</button>
             <div id="optimize-status" class="small text-muted mt-1"></div>
@@ -185,6 +206,13 @@
             <div id="heatmap-box" class="mb-2" hidden>
                 <table id="heatmap" class="small">
                     <caption class="py-1" style="caption-side: top"></caption>
+                    <thead></thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+            <div id="windows-box" hidden>
+                <button id="windows-run" type="button" class="btn btn-primary btn-sm mb-2">Show the test periods as one run</button>
+                <table id="windows" class="table table-sm table-hover small w-auto mb-0">
                     <thead></thead>
                     <tbody></tbody>
                 </table>
@@ -947,7 +975,8 @@
                 const [count] = await Promise.all([showTrades(), showRunResult(id)]);
                 runStatus.textContent = `Run ${id}: net profit ${money(all["Net profit"])}, ` +
                     `${count} trades on ${select.value}` +
-                    (run.code_changed ? ". The code changed since, so the lines may not match these trades" : "");
+                    (run.walk_forward ? ". A walk-forward test: its values change on the way, the lines are of the values in the form"
+                        : run.code_changed ? ". The code changed since, so the lines may not match these trades" : "");
                 runStatus.title = "";
                 showRuns();
                 return;
@@ -1103,6 +1132,17 @@
         optimizeError.hidden = !message;
     }
 
+    // the options of a walk-forward test, null if it isn't checked. Throws on a bad one
+    function walkForwardOptions() {
+        if (!byId("walk-forward").checked) return null;
+        const months = id => {
+            if (byId(id).value === "" || !byId(id).checkValidity()) throw new Error("training and test months are whole numbers from 1 to 1200");
+            return Number(byId(id).value);
+        };
+        return { train_months: months("train-months"), test_months: months("test-months"),
+            sort_by: byId("walk-forward-by").value, anchored: byId("anchored").checked };
+    }
+
     async function startOptimization() {
         optimizeButton.disabled = true;
         showOptimizeError("");
@@ -1112,7 +1152,7 @@
             const response = await fetch("/api/optimizations", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ strategy: strategySelect.value, ...formValues(), grid: values }),
+                body: JSON.stringify({ strategy: strategySelect.value, ...formValues(), grid: values, walk_forward: walkForwardOptions() }),
             });
             if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `${response.status}`);
             const { id } = await response.json();
@@ -1130,7 +1170,8 @@
         const all = await getJson("/api/optimizations");
         optimizationSelect.replaceChildren(new Option(all.length ? "Choose one" : "None yet", ""), ...all.map(job => {
             const varied = job.grid.map(({ name, values }) => `${name} (${values.length})`).join(" x ");
-            return new Option(`${job.created.replace("T", " ")}, ${job.strategy || "(not listed)"}: ${varied}`, job.id);
+            return new Option(`${job.created.replace("T", " ")}, ${job.strategy || "(not listed)"}: ` +
+                (job.walk_forward ? "walk-forward, " : "") + varied, job.id);
         }));
         optimizationSelect.value = chosen || "";
         return all[0];
@@ -1143,7 +1184,7 @@
         optimizeStatus.textContent = "Loading...";
         showTab("optimization");
         byId("no-optimization").hidden = true;
-        byId("results-box").hidden = byId("heatmap-box").hidden = stopButton.hidden = true;
+        byId("results-box").hidden = byId("heatmap-box").hidden = byId("windows-box").hidden = stopButton.hidden = true;
         stopButton.disabled = false;
         let shown = -1;
         try {
@@ -1154,13 +1195,17 @@
                 const going = job.state === "queued" || job.state === "running";
                 const failed = job.rows.filter(row => row.error).length;
                 optimizeStatus.textContent = `${stopButton.disabled && going ? "stopping" : job.state}, ` +
-                    `${job.rows.length} of ${job.total} combinations` + (failed ? `, ${failed} with an error` : "") +
+                    (job.walk_forward ? (job.progress === undefined ? "" : `${job.progress.toLocaleString()} of ${job.total.toLocaleString()} runs`)
+                        : `${job.rows.length} of ${job.total} combinations`) + (failed ? `, ${failed} with an error` : "") +
                     (job.code_changed ? ". The code changed since" : "");
                 stopButton.hidden = !going;
                 if (job.state === "failed") showOptimizeError(job.error);
                 // unchanged rows are left alone, or a click could land on a row being replaced
-                if (job.rows.length !== shown) showResults();
+                if (job.walk_forward) {
+                    if (!going) showWindows();
+                } else if (job.rows.length !== shown) showResults();
                 shown = job.rows.length;
+                if (job.state === "done" && job.walk_forward) showRuns();   // its result is a new one
                 if (!going) return;
                 await sleep(1000);
                 if (optimization?.id !== id) return;
@@ -1237,6 +1282,31 @@
         showHeatmap();
     }
 
+    // the windows of a walk-forward test. A click puts a window's values in the form
+    function showWindows() {
+        const { grid: varied, windows, window_statistics: statistics } = optimization;
+        byId("windows-box").hidden = !windows.length;
+        const head = document.createElement("tr");
+        for (const name of ["Trained on", "Tested on", ...varied.map(({ name }) => name), ...statistics.map(({ name }) => name)]) head.append(cell(name, "th"));
+        const table = byId("windows");
+        table.tHead.replaceChildren(head);
+        table.tBodies[0].replaceChildren(...windows.map(({ train, test, values, statistics: numbers }) => {
+            const tr = document.createElement("tr");
+            tr.title = "Put these values in the form";
+            const first = document.createElement("td");
+            first.append(Object.assign(document.createElement("button"),
+                { type: "button", className: "btn btn-link btn-sm p-0", textContent: train.join(" to ") }));
+            tr.append(first, cell(test.join(" to ")), ...varied.map(({ name }) => cell(values[name])));
+            for (const { name, unit } of statistics) {
+                const td = cell(formatStatistic(numbers[name], unit));
+                td.className = "text-right" + (asNumber(numbers[name]) < 0 ? " text-danger" : "");
+                tr.append(td);
+            }
+            tr.addEventListener("click", () => useValues(values));
+            return tr;
+        }));
+    }
+
     // the sorted statistic for each pair of values, if exactly two are varied
     function showHeatmap() {
         const { grid: varied, statistics, rows } = optimization;
@@ -1307,6 +1377,8 @@
         byId("grid-add").addEventListener("click", addGridRow);
         optimizeButton.addEventListener("click", startOptimization);
         stopButton.addEventListener("click", stopOptimization);
+        byId("walk-forward").addEventListener("change", () => { byId("walk-forward-box").hidden = !byId("walk-forward").checked; });
+        byId("windows-run").addEventListener("click", () => openRun(optimization.run));
         optimizationSelect.addEventListener("change", () => {
             if (optimizationSelect.value) followOptimization(optimizationSelect.value);
         });
