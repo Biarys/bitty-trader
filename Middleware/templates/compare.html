@@ -123,7 +123,7 @@
             const point = time === null ? loaded.get(run.id).equity.at(-1) : values.get(time);
             const text = !point ? "no value" : `${Math.round(point.value * scale).toLocaleString()}` +
                 ("drawdown" in point ? ` (${(point.drawdown * 100).toFixed(1)}%)` : "");
-            item.append(swatch(run.id), `${changedValues(run)}: ${text}`);
+            item.append(swatch(run.id), `${run.name || changedValues(run)}: ${text}`);
             return item;
         }));
     }
@@ -135,7 +135,7 @@
             const link = Object.assign(document.createElement("a"),
                 { href: `/chart?run=${run.id}`, textContent: run.created.replace("T", " "), title: "Open this run" });
             const values = Object.assign(cell(`${run.strategy || "(not listed)"}, ${changedValues(run)}`, "div"), { className: "font-weight-normal" });
-            th.append(swatch(run.id), link, values);
+            th.append(swatch(run.id), link, ...(run.name ? [cell(run.name, "div")] : []), values);
             return th;
         }));
         byId("compared").tHead.replaceChildren(head);

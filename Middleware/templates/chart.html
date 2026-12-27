@@ -749,10 +749,14 @@
         chooseTrade(null);
     }
 
+    // the name of the run shown, if it has one
+    let runName = null;
+    const runTitle = () => runName ? `Run "${runName}"` : `Run ${runId}`;
+
     // back to the live preview, when the code or the form no longer match the run shown
     function closeRun() {
         if (!runId) return;
-        runStatus.textContent = `Run ${runId} is under Past runs`;
+        runStatus.textContent = `${runTitle()} is under Past runs`;
         runStatus.title = "";
         runId = null;
         runDone = false;
@@ -915,7 +919,8 @@
             const text = JSON.stringify(runs);
             if (text !== runsShown) {
                 runsShown = text;
-                drawRuns(runsTable, runs, { chosen: comparedRuns, onChoose: showCompareLink, onClick: run => openRun(run.id) });
+                drawRuns(runsTable, runs, { chosen: comparedRuns, onChoose: showCompareLink, onClick: run => openRun(run.id),
+                    actions: { Rename: renameRun, Delete: deleteRun } });
             }
             markCurrentRun();
             runsStatus.textContent = `(${runs.length})`;
@@ -925,9 +930,47 @@
         }
     }
 
+    async function renameRun(run) {
+        const name = prompt("Name of the run. Leave it empty for none", run.name || "");
+        if (name === null) return;
+        try {
+            const kept = await send("PATCH", `/api/runs/${run.id}`, { name });
+            if (run.id === runId) {
+                const before = runTitle();
+                runName = kept.name;
+                runStatus.textContent = runStatus.textContent.replace(before, () => runTitle());
+            }
+        } catch (error) {
+            alert(`Could not rename the run: ${error.message}`);
+        }
+        showRuns();
+    }
+
+    async function deleteRun(run) {
+        const title = run.name ? `"${run.name}"` : `of ${run.created.replace("T", " ")}, ${run.strategy || "(not listed)"}, ${changedValues(run)}`;
+        if (!confirm(`Delete the run ${title}? Its trades and results are deleted for good.`)) return;
+        try {
+            await send("DELETE", `/api/runs/${run.id}`);
+            if (run.id === runId) {
+                closeRun();
+                runStatus.textContent = "The run was deleted";
+            }
+            comparedRuns.delete(run.id);
+            showCompareLink();
+            if (optimization?.run === run.id) {
+                optimization.run = null;
+                showWindows();
+            }
+        } catch (error) {
+            alert(`Could not delete the run: ${error.message}`);
+        }
+        showRuns();
+    }
+
     // shows a saved run: its strategy and values in the form, then its results
     async function openRun(id) {
         runId = id;
+        runName = null;
         runDone = false;
         clearPreview();   // the lines and signals of the values the form had
         try {
@@ -955,6 +998,7 @@
     // waits for the run to finish, then draws its trades
     async function follow(id) {
         runId = id;
+        runName = null;
         runDone = false;
         keepInUrl();
         drawMarkers(signals.map(signalMarker));
@@ -963,8 +1007,9 @@
         while (true) {
             const run = await getJson(`/api/runs/${id}`);
             if (runId !== id) return;   // another run was started meanwhile
+            runName = run.name;
             if (run.state === "failed") {
-                runStatus.textContent = `Run ${id} failed`;
+                runStatus.textContent = `${runTitle()} failed`;
                 runStatus.title = run.error || "";
                 showRuns();
                 return;
@@ -973,7 +1018,7 @@
                 runDone = true;
                 const all = run.statistics.All;
                 const [count] = await Promise.all([showTrades(), showRunResult(id)]);
-                runStatus.textContent = `Run ${id}: net profit ${money(all["Net profit"])}, ` +
+                runStatus.textContent = `${runTitle()}: net profit ${money(all["Net profit"])}, ` +
                     `${count} trades on ${select.value}` +
                     (run.walk_forward ? ". A walk-forward test: its values change on the way, the lines are of the values in the form"
                         : run.code_changed ? ". The code changed since, so the lines may not match these trades" : "");
@@ -981,7 +1026,7 @@
                 showRuns();
                 return;
             }
-            runStatus.textContent = `Run ${id} is ${run.state}...`;
+            runStatus.textContent = `${runTitle()} is ${run.state}...`;
             await sleep(1000);
         }
     }
@@ -1286,6 +1331,8 @@
     function showWindows() {
         const { grid: varied, windows, window_statistics: statistics } = optimization;
         byId("windows-box").hidden = !windows.length;
+        byId("windows-run").disabled = !optimization.run;
+        byId("windows-run").textContent = optimization.run ? "Show the test periods as one run" : "The run of the test periods was deleted";
         const head = document.createElement("tr");
         for (const name of ["Trained on", "Tested on", ...varied.map(({ name }) => name), ...statistics.map(({ name }) => name)]) head.append(cell(name, "th"));
         const table = byId("windows");
@@ -1422,7 +1469,7 @@
                 if (document.getElementById("trades-shown-only").checked) showTradeList();
                 const id = runId;
                 const count = await showTrades();
-                if (runId === id) runStatus.textContent = `Run ${id}: ${count} trades on ${symbol}`;
+                if (runId === id) runStatus.textContent = `${runTitle()}: ${count} trades on ${symbol}`;
             }
         } catch (error) {
             status.textContent = `Could not load ${symbol}: ${error.message}`;

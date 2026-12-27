@@ -104,6 +104,21 @@ class TestApi(unittest.TestCase):
             self.assertAlmostEqual(statistic["value"], summary[statistic["name"]], msg=statistic["name"])
         self.assertEqual((listed["statistics"][0]["name"], listed["statistics"][0]["unit"]), ("Net profit", "money"))
 
+    def test_naming_and_deleting_a_run(self):
+        run_id = self.client.post("/api/runs", json={"strategy": "SMA long"}).get_json()["id"]
+        url = f"/api/runs/{run_id}"
+        self.assertEqual(self.client.patch(url, json={"name": " mine "}).get_json(), {"name": "mine"})
+        self.assertEqual(self.get(url)["name"], "mine")
+        self.assertEqual(next(run["name"] for run in self.get("/api/runs") if run["id"] == run_id), "mine")
+        for body in ({"name": 5}, {"name": "x" * 101}, {}, []):
+            with self.subTest(body=body):
+                self.assertEqual(self.client.patch(url, json=body).status_code, 400)
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.delete(url).status_code, 404)
+        self.assertEqual(self.client.patch(url, json={"name": "a"}).status_code, 404)
+        self.assertNotIn(run_id, [run["id"] for run in self.get("/api/runs")])
+
     def test_trades_of_a_symbol_are_the_trade_list(self):
         trades = pd.DataFrame(self.get(f"/api/runs/{self.run_id}/trades?symbol=AAPL"))
         expected = self.expected[(self.expected[C.SYMBOL] == "AAPL") & (self.expected[C.WEIGHT] > 0)]

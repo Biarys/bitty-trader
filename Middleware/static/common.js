@@ -6,6 +6,13 @@ async function getJson(url) {
     return response.json();
 }
 
+// sends a change to the API. Throws the reason it gives if it refuses
+async function send(method, url, body) {
+    const response = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `${url}: ${response.status}`);
+    return response.status === 204 ? null : response.json();
+}
+
 const cell = (text, tag = "td") => Object.assign(document.createElement(tag), { textContent: text });
 
 // JSON has no infinity, the API sends it as text
@@ -130,11 +137,13 @@ const changedValues = run => {
 /*
 Fills table with the runs of /api/runs. Each has a checkbox to compare it: chosen is a Set of run
 ids, which the checkboxes change before onChoose() is called. onClick(run) is for the rest of the row.
+actions is {text: action(run)}, a button for each at the end of the row.
 */
-function drawRuns(table, runs, { chosen, onChoose, onClick }) {
+function drawRuns(table, runs, { chosen, onChoose, onClick, actions = {} }) {
     const names = (runs.find(run => run.statistics)?.statistics || []).map(statistic => statistic.name);
     const head = document.createElement("tr");
-    for (const name of ["Compare", "Created", "Strategy", "Changed values", "State", ...names]) head.append(cell(name, "th"));
+    for (const name of ["Compare", "Created", "Name", "Strategy", "Changed values", "State", ...names]) head.append(cell(name, "th"));
+    if (Object.keys(actions).length) head.append(cell("", "th"));
     table.tHead.replaceChildren(head);
     table.tBodies[0].replaceChildren(...runs.map(run => {
         const tr = document.createElement("tr");
@@ -156,12 +165,25 @@ function drawRuns(table, runs, { chosen, onChoose, onClick }) {
         const state = cell(run.state);
         if (run.state === "failed") state.className = "text-danger";
         state.title = run.error || "";
-        tr.append(first, second, cell(run.strategy || "(not listed)"), cell(changedValues(run)), state);
+        tr.append(first, second, cell(run.name || ""), cell(run.strategy || "(not listed)"), cell(changedValues(run)), state);
         for (const name of names) {
             const { value, unit } = run.statistics?.find(statistic => statistic.name === name) || {};
             const td = cell(formatStatistic(value, unit));
             td.className = "text-right" + (asNumber(value) < 0 ? " text-danger" : "");
             tr.append(td);
+        }
+        if (Object.keys(actions).length) {
+            const last = document.createElement("td");
+            last.className = "text-nowrap";
+            for (const [text, action] of Object.entries(actions)) {
+                const button = Object.assign(document.createElement("button"),
+                    { type: "button", className: "btn btn-link btn-sm p-0 mr-2", textContent: text });
+                button.setAttribute("aria-label", `${text} the run of ${run.created.replace("T", " ")}`);
+                button.addEventListener("click", () => action(run));
+                last.append(button);
+            }
+            last.addEventListener("click", event => event.stopPropagation());
+            tr.append(last);
         }
         tr.addEventListener("click", () => onClick(run));
         return tr;

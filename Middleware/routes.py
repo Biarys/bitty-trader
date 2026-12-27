@@ -16,7 +16,7 @@ from Backtest.statistics import UNITS, statistics_by_symbol
 from .optimizations import OptimizationService
 from .preview import chart_times as _times, preview, symbol_keys as _symbols
 from .report import numbers, report
-from .runs import RunNotDone, RunNotFound, RunService, _json_number, strategy_params
+from .runs import RunNotDone, RunNotFinished, RunNotFound, RunService, _json_number, strategy_params
 from .strategy_code import code_hash, load_strategy, version
 
 # where the chart reads prices from: a ReaderFactory type and its path. Set BT_READER and BT_DATA
@@ -291,7 +291,7 @@ def _changed_settings(settings):
 @app.route("/api/runs")
 def list_runs():
     """
-    Every run, newest first: [{id, state, created, started, finished, error, strategy, params,
+    Every run, newest first: [{id, name, state, created, started, finished, error, strategy, params,
     settings, statistics}]. Unlike /api/runs/<id>, settings has only the values that differ from
     the defaults, and statistics only a few of All's: [{name, value, unit}], null until the run is
     done. walk_forward is null, or the options of the walk-forward test the run is the result of.
@@ -299,10 +299,13 @@ def list_runs():
     service = _runs()
     runs = []
     for run in service.list_runs():
-        spec = service.spec(run["id"])
+        try:
+            spec = service.spec(run["id"])
+            summary = service.statistics(run["id"])["All"] if run["state"] == "done" else None
+        except (RunNotFound, FileNotFoundError):
+            continue   # deleted just now
         statistics = None
-        if run["state"] == "done":
-            summary = service.statistics(run["id"])["All"]
+        if summary is not None:
             statistics = [{"name": name, "value": summary.get(name), "unit": UNITS[name]}
                           for name in _LISTED_STATISTICS]
         runs.append({**run, "strategy": _strategy_name(spec["strategy"]), "params": spec["params"],
@@ -314,7 +317,7 @@ def list_runs():
 @app.route("/api/runs/<run_id>")
 def run_status(run_id):
     """
-    {id, state, created, started, finished, error, code, code_changed, strategy, settings, params,
+    {id, name, state, created, started, finished, error, code, code_changed, strategy, settings, params,
     walk_forward}, and the summary statistics once done. strategy is its name in /api/strategies, or null if it
     isn't listed. code_changed tells whether the strategy's file is different now, null for runs
     saved before this was kept.
@@ -328,6 +331,30 @@ def run_status(run_id):
     if status["state"] == "done":
         status["statistics"] = service.statistics(run_id)
     return jsonify(status)
+
+
+@app.route("/api/runs/<run_id>", methods=["PATCH"])
+def rename_run(run_id):
+    """Names a run: {name}, at most 100 characters. "" takes the name away. Returns {name}."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or "name" not in body:
+        abort(400, "send a JSON object with a name")
+    try:
+        return jsonify(name=_runs().rename(run_id, body["name"]))
+    except ValueError as error:
+        abort(400, str(error))
+
+
+@app.route("/api/runs/<run_id>", methods=["DELETE"])
+def delete_run(run_id):
+    """Deletes a run and its files for good. 409 while it is queued or running."""
+    try:
+        _runs().delete(run_id)
+    except RunNotFinished as error:
+        abort(409, str(error))
+    except PermissionError:
+        abort(409, f"a file of run {run_id} is open in another program, close it and try again")
+    return "", 204
 
 
 @app.route("/api/runs/<run_id>/code")
@@ -490,7 +517,8 @@ def optimization(job_id):
     grid: [{name, values}], statistics: [{name, unit}], rows: [{values, statistics, error}]}. rows
     are the combinations finished so far, in that order. A walk-forward test has no rows, but
     walk_forward: its options, windows: [{train, test, values, statistics}], window_statistics as
-    statistics, progress: the runs finished so far, and run: the id of its result, once it is done.
+    statistics, progress: the runs finished so far, and run: the id of its result, once it is done,
+    or null if that run was deleted.
     """
     service = _optimizations()
     # the state first: once it is done, the rows read after it are complete
@@ -499,6 +527,8 @@ def optimization(job_id):
             for row in service.results(job_id)]
     options = spec.get("walk_forward")
     if options:
+        if status.get("run") and not _runs().exists(status["run"]):
+            status["run"] = None
         names = dict.fromkeys((options["sort_by"], "CAGR", "Total return"))
         status.update(walk_forward=options, windows=service.windows(job_id), window_statistics=[
             {"name": f"{period} {name}", "unit": UNITS[name]} for name in names for period in ("Train", "Test")])

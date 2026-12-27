@@ -91,7 +91,7 @@ earlier items unblock or de-risk later ones.
         `run()`. Only helps the file readers (`hdf`, `csv_file`, `csv_files`), not `"at"`.
 - [ ] **Persistence layer**: runs from the page are saved in `runs/<id>/` with their spec, results and
       a copy of the strategy's file. Left: recognizing a repeated run (strategy, `Backtest` code and
-      prices all the same), saving runs made from Python, naming and deleting runs.
+      prices all the same), saving runs made from Python, deleting optimizations.
 - [x] **Testing**: signals, position sizing, cash, equity, stops and Spark vs pandas are now
       tested on the real data in `Tests/AmiBroker/data`, next to the Excel baselines
       (`Tests/AmiBroker/trades/{Long,Short,Both}`). So are the cash limit and ranking, including
@@ -124,7 +124,7 @@ earlier items unblock or de-risk later ones.
 - [x] **Equity pane and statistics table**: equity with the benchmark on a log scale, drawdown %,
       and the summary statistics under the chart.
 - [x] **List of past runs** on the chart page, from `/api/runs`: strategy, changed values, state
-      and a few statistics. Clicking one opens it.
+      and a few statistics. Clicking one opens it. Runs can be named and deleted there.
 - [x] **Optimizer runs from the page** (`Middleware/optimizations.py`): values to vary in the form,
       progress, a sortable table, a heatmap for two values, and a click puts a combination in the form.
 - [x] **Trade list** under a run: every trade, sortable. A click shows it on the chart, zoomed in, with its

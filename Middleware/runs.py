@@ -25,6 +25,8 @@ Each run gets a folder, runs/<id>/:
     statistics.json  statistics.summary, a dict per column (All, Long, Short, Benchmark).
                      Infinity is saved as the text "inf" or "-inf", NaN as null
     universe.csv     the universe, if the run had one
+    name.txt         the name the user gave the run, if any. Not in status.json, which a worker may
+                     be writing at the same time
 
 The state is kept on disk, not in memory, so every process of the server sees the same runs.
 Runs go to a process pool. RunService assumes it is the only one using its folder: when it
@@ -64,6 +66,14 @@ class RunNotDone(RuntimeError):
     pass
 
 
+class RunNotFinished(RuntimeError):
+    pass
+
+
+MAX_NAME = 100
+_DELETED = "deleted-"
+
+
 class JobFolder:
     """
     Jobs saved in folder, each in <id>/ with a spec.json and a status.json. The base of RunService
@@ -72,6 +82,10 @@ class JobFolder:
     def __init__(self, folder):
         self.folder = folder
         os.makedirs(folder, exist_ok=True)
+        # what a delete couldn't finish
+        for name in os.listdir(folder):
+            if name.startswith(_DELETED) and _ID.fullmatch(name[len(_DELETED):]):
+                shutil.rmtree(os.path.join(folder, name), ignore_errors=True)
         for job in self.list_runs():
             if job["state"] in (QUEUED, RUNNING):
                 _set_status(self._path(job["id"]), FAILED, error="interrupted: the server stopped")
@@ -87,8 +101,39 @@ class JobFolder:
         return job_id, folder
 
     def status(self, run_id):
-        """{id, state, created, started, finished, error}"""
-        return _read_json(os.path.join(self._path(run_id), "status.json"))
+        """{id, name, state, created, started, finished, error}. name is None if it wasn't given one."""
+        return _read_status(self._path(run_id))
+
+    def rename(self, run_id, name):
+        """Gives a run a name, or takes it away with an empty one. Returns the name as it is kept."""
+        path = os.path.join(self._path(run_id), "name.txt")
+        if not isinstance(name, str):
+            raise ValueError("the name must be text")
+        name = " ".join(name.split())
+        if len(name) > MAX_NAME:
+            raise ValueError(f"the name has {len(name)} characters, at most {MAX_NAME} are allowed")
+        if name:
+            _write_text(path, name)
+        elif os.path.exists(path):
+            os.remove(path)
+        return name or None
+
+    def exists(self, run_id):
+        try:
+            return bool(self._path(run_id))
+        except RunNotFound:
+            return False
+
+    def delete(self, run_id):
+        """Deletes a run and its files for good. One that is queued or running raises RunNotFinished."""
+        folder = self._path(run_id)
+        state = self.status(run_id)["state"]
+        if state in (QUEUED, RUNNING):
+            raise RunNotFinished(f"run {run_id} is {state}, it can be deleted once it is finished")
+        # renamed first, so the run is there with all its files or not at all
+        deleted = os.path.join(self.folder, _DELETED + run_id)
+        _replace(folder, deleted)
+        shutil.rmtree(deleted, ignore_errors=True)
 
     def spec(self, run_id):
         return _read_json(os.path.join(self._path(run_id), "spec.json"))
@@ -105,9 +150,12 @@ class JobFolder:
         """The status of every run, newest first."""
         runs = []
         for name in os.listdir(self.folder):
-            path = os.path.join(self.folder, name, "status.json")
-            if _ID.fullmatch(name) and os.path.exists(path):
-                runs.append(_read_json(path))
+            path = os.path.join(self.folder, name)
+            if _ID.fullmatch(name) and os.path.exists(os.path.join(path, "status.json")):
+                try:
+                    runs.append(_read_status(path))
+                except FileNotFoundError:
+                    pass   # deleted just now
         return sorted(runs, key=lambda run: run.get("created", ""), reverse=True)
 
     def _path(self, run_id):
@@ -357,16 +405,28 @@ def _set_status(folder, state, **fields):
     _write_json(path, {**status, "state": state, **fields})
 
 
+def _read_status(folder):
+    return {**_read_json(os.path.join(folder, "status.json")), "name": _read_code(os.path.join(folder, "name.txt"))}
+
+
 def _write_json(path, value):
+    _write_text(path, json.dumps(value, indent=1))
+
+
+def _write_text(path, text):
     # write then rename, so a reader never sees half a file
     temporary = f"{path}.{os.getpid()}.tmp"
-    with open(temporary, "w") as file:
-        json.dump(value, file, indent=1)
+    with open(temporary, "w", encoding="utf-8") as file:
+        file.write(text)
+    _replace(temporary, path)
+
+
+def _replace(old, new):
     for attempt in range(10):
         try:
-            return os.replace(temporary, path)
+            return os.replace(old, new)
         except PermissionError:
-            # Windows refuses while another process reads the file
+            # Windows refuses while a file is open somewhere
             if attempt == 9:
                 raise
             time.sleep(0.05)

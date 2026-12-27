@@ -363,7 +363,7 @@ class TestChartPage(unittest.TestCase):
         self.assertEqual(visible(), ["past-runs"])
         self.assertTrue(self.page.locator("#tab-report").is_disabled())
         chart_top = self.page.locator("#chart").bounding_box()["y"]
-        self.page.locator(f'#runs tr[data-id="{self.run_id}"] button').click()
+        self.page.locator(f'#runs tr[data-id="{self.run_id}"] button').first.click()
         self.wait_for_text("#run-status", "net profit")
         self.assertEqual(visible(), ["report"])
         self.page.click("#tab-trades")
@@ -561,7 +561,7 @@ class TestChartPage(unittest.TestCase):
 
         # the older run: its results, and the form back to its values
         old_row = self.page.locator(f'#runs tr[data-id="{self.run_id}"]')
-        old_row.locator("button").click()
+        old_row.locator("button").first.click()
         self.wait_for_text("#run-status", f"{self.run_id}: net profit")
         self.assertEqual(self.query(), {"symbol": "AAPL", "run": self.run_id})
         self.assertEqual(self.page.locator("#param-fast").input_value(), "5")
@@ -569,6 +569,49 @@ class TestChartPage(unittest.TestCase):
         self.page.wait_for_function("id => document.querySelector('#runs tr.table-active')?.dataset.id === id",
                                     arg=self.run_id)
         self.assertEqual(self.page.locator("#runs tr.table-active").count(), 1)
+
+    def test_naming_and_deleting_a_run(self):
+        self.open(f"/chart?symbol=AAPL&run={self.run_id}")
+        self.wait_for_text("#run-status", "net profit")
+        self.page.click("#run")
+        self.page.wait_for_function("id => !location.search.includes(id)", arg=self.run_id)
+        new_id = self.query()["run"]
+        self.wait_for_text("#run-status", f"{new_id}: net profit")
+        self.page.click("#tab-runs")
+        row = self.page.locator(f'#runs tr[data-id="{new_id}"]')
+        asked = []
+
+        def click(button, answer):
+            def respond(dialog):
+                asked.append(dialog.message)
+                dialog.dismiss() if answer is None else dialog.accept(answer)
+            self.page.once("dialog", respond)
+            row.get_by_text(button, exact=True).click()
+
+        click("Rename", "my <b>best</b> run")
+        self.wait_for_text("#run-status", 'Run "my <b>best</b> run": net profit')
+        self.page.wait_for_function("id => document.querySelector(`#runs tr[data-id='${id}']`).textContent.includes('my <b>best</b> run')", arg=new_id)
+        click("Rename", None)
+        click("Delete", None)
+        self.assertIn('"my <b>best</b> run"', asked[-1])
+        self.assertEqual(self.api(f"/api/runs/{new_id}")["name"], "my <b>best</b> run")
+        self.assertEqual(self.query()["run"], new_id)
+
+        compare = self.browser.new_page()
+        compare.goto(f"{self.base}/compare?runs={new_id},{self.run_id}")
+        compare.wait_for_function("document.querySelector('#legend').textContent.includes('my <b>best</b> run: ')")
+        self.assertIn("my <b>best</b> run", compare.locator("#compared thead").text_content())
+        self.assertEqual(compare.get_by_text("Delete", exact=True).count(), 0)
+        compare.close()
+
+        # the run shown is closed, the others stay
+        click("Delete", "")
+        self.wait_for_text("#run-status", "The run was deleted")
+        row.wait_for(state="detached")
+        self.assertNotIn("run", self.query())
+        ids = [run["id"] for run in self.api("/api/runs")]
+        self.assertNotIn(new_id, ids)
+        self.assertIn(self.run_id, ids)
 
     def test_comparing_runs(self):
         def submit(**body):
@@ -712,7 +755,17 @@ class TestChartPage(unittest.TestCase):
         self.wait_for_text("#run-status", "A walk-forward test")
         self.assertEqual(self.query()["run"], [job["run"]] if isinstance(self.query()["run"], list) else job["run"])
         self.page.click("#tab-runs")
-        self.assertIn("walk-forward of fast, 240/120 months", self.text(f'#runs tr[data-id="{job["run"]}"]'))
+        row = self.page.locator(f'#runs tr[data-id="{job["run"]}"]')
+        self.assertIn("walk-forward of fast, 240/120 months", row.text_content())
+
+        # without it, the windows are still there
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        row.get_by_text("Delete", exact=True).click()
+        row.wait_for(state="detached")
+        self.page.click("#tab-optimization")
+        self.wait_for_text("#windows-run", "was deleted")
+        self.assertTrue(self.page.locator("#windows-run").is_disabled())
+        self.assertIsNone(self.api(f"/api/optimizations/{job['id']}")["run"])
 
     def test_grid_values(self):
         self.open("/chart?symbol=AAPL")

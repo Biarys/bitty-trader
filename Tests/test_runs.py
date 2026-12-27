@@ -23,7 +23,7 @@ from Backtest import constants as C
 from Backtest.data_reader import ReaderFactory
 from Backtest.settings import Settings
 from main import StrategySMALong
-from Middleware.runs import RunNotDone, RunNotFound, RunService
+from Middleware.runs import RunNotDone, RunNotFinished, RunNotFound, RunService, _set_status
 
 DATA = {"reader": "csv_files", "path": os.path.join("Tests", "MultiCharts", "data")}
 SPEC = {"strategy": "main:StrategySMALong", "settings": {"buy_on": "Open", "buy_delay": 1}, "data": DATA}
@@ -152,6 +152,45 @@ class TestRuns(unittest.TestCase):
         for run_id in ("0123456789ab", "../../etc", ""):
             with self.subTest(run_id=run_id), self.assertRaises(RunNotFound):
                 self.service.status(run_id)
+
+    def test_naming_a_run(self):
+        self.assertIsNone(self.service.status(self.run_id)["name"])
+        self.assertEqual(self.service.rename(self.run_id, "  best\n  so far \u00e9 "), "best so far \u00e9")
+        self.assertEqual(self.service.status(self.run_id)["name"], "best so far \u00e9")
+        self.assertEqual([run["name"] for run in self.service.list_runs() if run["id"] == self.run_id], ["best so far \u00e9"])
+        # a new status, as a worker writes it, leaves the name
+        _set_status(os.path.join(self.folder, self.run_id), "done")
+        self.assertEqual(self.service.status(self.run_id)["name"], "best so far \u00e9")
+        for name in ("x" * 101, None, 5):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.service.rename(self.run_id, name)
+        self.assertIsNone(self.service.rename(self.run_id, " "))
+        self.assertIsNone(self.service.status(self.run_id)["name"])
+
+    def test_deleting_a_run(self):
+        folder = tempfile.mkdtemp()
+        try:
+            service = RunService(folder, workers=0)
+            for run_id, state in (("aaaaaaaaaaaa", "done"), ("bbbbbbbbbbbb", "failed"), ("cccccccccccc", "running"), ("dddddddddddd", "queued")):
+                os.makedirs(os.path.join(folder, run_id))
+                _set_status(os.path.join(folder, run_id), state, id=run_id)
+            os.makedirs(os.path.join(folder, "optimizations"))
+            service.delete("aaaaaaaaaaaa")
+            service.delete("bbbbbbbbbbbb")
+            for run_id in ("cccccccccccc", "dddddddddddd"):
+                with self.subTest(run_id=run_id), self.assertRaises(RunNotFinished):
+                    service.delete(run_id)
+            self.assertEqual(sorted(os.listdir(folder)), ["cccccccccccc", "dddddddddddd", "optimizations"])
+            for run_id in ("aaaaaaaaaaaa", "optimizations", "..", ""):
+                with self.subTest(run_id=run_id), self.assertRaises(RunNotFound):
+                    service.delete(run_id)
+            self.assertFalse(service.exists("aaaaaaaaaaaa"))
+            # a delete that was cut short is finished at the next start
+            os.makedirs(os.path.join(folder, "deleted-aaaaaaaaaaaa"))
+            RunService(folder, workers=0)
+            self.assertEqual(sorted(os.listdir(folder)), ["cccccccccccc", "dddddddddddd", "optimizations"])
+        finally:
+            shutil.rmtree(folder)
 
     def test_runs_left_by_a_stopped_server_are_failed(self):
         folder = tempfile.mkdtemp()
