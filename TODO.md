@@ -150,10 +150,10 @@ earlier items unblock or de-risk later ones.
 
 ## Licensing / packaging
 
-- [ ] **Add a LICENSE file** (none currently exists) and decide AGPL-3.0 vs. Apache-2.0 vs.
-      source-available before taking any external contributions.
-- [ ] **Get a CLA in place before the first external PR** - trivial now (sole author), painful
-      to retrofit later.
+- [x] **Add a LICENSE file**: Apache 2.0 with the Commons Clause. Free to use and trade with, selling it
+      or a service based on it needs a commercial license.
+- [x] **Get a CLA in place before the first external PR**: [CLA.md](CLA.md). Contributors agree in a
+      comment on their first pull request, as [CONTRIBUTING.md](CONTRIBUTING.md) says.
 - [ ] **Split the IB broker adapter into its own optional module** so the core never imports
       `ibapi`:
   - [ ] Define a broker-agnostic `BrokerAdapter` interface

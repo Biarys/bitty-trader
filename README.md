@@ -1,6 +1,6 @@
 # Bitty Trader
 
-A backtesting platform for stock and forex strategies, written in Python. You describe a strategy as a small
+A backtesting platform for stock strategies, written in Python. You describe a strategy as a small
 class, and Bitty Trader runs it over a whole portfolio, from Python or from a local web page.
 
 - **Portfolio backtests**: long and short, position sizing, margin, commissions, slippage and spread
@@ -141,6 +141,11 @@ uv run python -m unittest Tests.test_chart_page
 - Planned work is in [TODO.md](TODO.md).
 
 Backtest results don't predict future returns. This project is not financial advice.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Your first pull request needs your agreement to a short
+[contributor license agreement](CLA.md).
 
 ## License
 
