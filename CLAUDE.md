@@ -30,7 +30,7 @@ from main import StrategySMALong
 
 setup_log("LOGS")                                # optional: console + LOGS/file.log
 s = StrategySMALong("MyRun", settings=Settings(buy_on="Open", buy_delay=1))
-result = s.run(ReaderFactory("csv_files", "Tests/AmiBroker/data"))   # hdf | csv_file | csv_files | at
+result = s.run(ReaderFactory("csv_files", "Tests/MultiCharts/data"))   # hdf | csv_file | csv_files | at
 print(result.trade_list)
 print(result.statistics)
 ```
