@@ -104,6 +104,8 @@
             return { run, equity, drawdown, values: new Map(points.map(point => [point.time, point])), scale };
         });
         lines[0].equity.priceScale().applyOptions({ mode: LightweightCharts.PriceScaleMode.Logarithmic });
+        // that is the default of new panes too, and the drawdown's is made again for each choice
+        lines[0].drawdown.priceScale().applyOptions({ mode: LightweightCharts.PriceScaleMode.Normal });
         chart.panes()[0].setStretchFactor(3);
         chart.panes()[1]?.setStretchFactor(1);
         chart.timeScale().fitContent();
@@ -134,7 +136,7 @@
             const th = document.createElement("th");
             const link = Object.assign(document.createElement("a"),
                 { href: `/chart?run=${run.id}`, textContent: run.created.replace("T", " "), title: "Open this run" });
-            const values = Object.assign(cell(`${run.strategy || "(not listed)"}, ${changedValues(run)}`, "div"), { className: "font-weight-normal" });
+            const values = Object.assign(cell(`${run.strategy || "(not listed)"}, ${stocksText(run.data)}, ${changedValues(run)}`, "div"), { className: "font-weight-normal" });
             th.append(swatch(run.id), link, ...(run.name ? [cell(run.name, "div")] : []), values);
             return th;
         }));

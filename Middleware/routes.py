@@ -13,6 +13,7 @@ from Backtest.data_reader import ReaderFactory
 from . import app
 from Backtest.settings import ENGINES, POSITION_SIZE_TYPES, PRICE_COLUMNS, Settings
 from Backtest.statistics import UNITS, statistics_by_symbol
+from .folder_dialog import choose_folder
 from .optimizations import OptimizationService
 from .preview import chart_times as _times, preview, symbol_keys as _symbols
 from .report import numbers, report
@@ -36,8 +37,37 @@ app.config.setdefault("BT_OPTIMIZE_WORKERS", int(os.environ.get("BT_OPTIMIZE_WOR
 _making_service = threading.Lock()
 
 
-def _reader():
-    return ReaderFactory(current_app.config["BT_READER"], current_app.config["BT_DATA"])
+def _refuse_other_websites():
+    if request.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+        abort(403, "only this page can choose a folder")
+
+
+def _folder(value):
+    """Where to read prices: the path a page sent, or BT_DATA without one."""
+    if value is not None and not isinstance(value, str):
+        abort(400, "folder must be text")
+    # Windows' Copy as path puts quotes around it
+    value = (value or "").strip().strip('"').strip()
+    if not value:
+        return current_app.config["BT_DATA"]
+    # another website could make the browser ask for a path, and Windows sends the user's login to a network one
+    _refuse_other_websites()
+    return os.path.normpath(os.path.expanduser(value))
+
+
+def _reader(folder=None):
+    try:
+        return ReaderFactory(current_app.config["BT_READER"], _folder(folder))
+    except (ValueError, OSError) as error:
+        abort(400, str(error))
+
+
+def _data(spec, most=None):
+    """Which prices a job used: {folder, default, count, symbols}. default tells whether it is BT_DATA.
+    symbols has the first ones only, with most. Jobs saved before symbols were kept have null for both."""
+    path, symbols = spec["data"]["path"], spec["data"].get("symbols")
+    return {"folder": path, "default": os.path.normpath(path) == os.path.normpath(current_app.config["BT_DATA"]),
+            "count": symbols and len(symbols), "symbols": symbols and symbols[:most]}
 
 
 def _runs():
@@ -94,7 +124,8 @@ def index():
 
 @app.route("/chart")
 def chart():
-    return render_template("chart.html")
+    return render_template("chart.html", folder=current_app.config["BT_DATA"],
+                           can_browse=current_app.config["BT_READER"].lower() == "csv_files")
 
 
 @app.route("/compare")
@@ -110,7 +141,28 @@ def debug():
 
 @app.route("/api/symbols")
 def symbols():
-    return jsonify(sorted(_symbols(_reader())))
+    """The symbols with prices, in ?folder= or else in BT_DATA."""
+    return jsonify(sorted(_symbols(_reader(request.args.get("folder")))))
+
+
+# one window at a time
+_choosing_folder = threading.Lock()
+
+
+@app.route("/api/choose-folder", methods=["POST"])
+def browse():
+    """Opens the system's folder window on the server's computer, in {folder}, and waits for the
+    user. Returns {folder}, null if it was cancelled. 409 while a window is already open."""
+    _refuse_other_websites()
+    folder = _folder((request.get_json(silent=True) or {}).get("folder"))
+    if not _choosing_folder.acquire(blocking=False):
+        abort(409, "the folder window is already open, look behind the other windows")
+    try:
+        return jsonify(folder=choose_folder(folder))
+    except RuntimeError as error:
+        abort(500, f"can't open a folder window, type the path instead: {error}")
+    finally:
+        _choosing_folder.release()
 
 
 @app.route("/api/bars/<symbol>")
@@ -119,14 +171,23 @@ def bars(symbol):
     Prices of one symbol, oldest first: [{time, open, high, low, close, volume}]. time is
     YYYY-MM-DD for daily bars, or seconds since 1970 (UTC) if any bar has a time of day.
     start and end (dates, both included) cut the range. Bars missing a price are left out.
+    folder is as for /api/symbols.
     """
-    reader = _reader()
+    reader = _reader(request.args.get("folder"))
     key = _symbols(reader).get(symbol)
     if key is None:
         abort(404, f"no prices for {symbol!r}")
     start, end = _date(request.args.get("start"), "start"), _date(request.args.get("end"), "end")
 
-    data = reader.read_data(key)[1].sort_index()
+    try:
+        data = _bars(reader.read_data(key)[1], start, end)
+    except (ValueError, KeyError) as error:
+        abort(400, f"can't read the prices of {symbol}: {error}")
+    return jsonify(data)
+
+
+def _bars(data, start, end):
+    data = data.sort_index()
     data = data[~data.index.duplicated(keep="last")].loc[start:end]
     data = data.dropna(subset=[C.OPEN, C.HIGH, C.LOW, C.CLOSE])
 
@@ -135,8 +196,7 @@ def bars(symbol):
     values = {name: data[column].astype(float).tolist() for name, column in columns.items()}
     if C.VOLUME in data:
         values["volume"] = data[C.VOLUME].fillna(0).astype(float).tolist()
-    return jsonify([{"time": time, **{name: column[i] for name, column in values.items()}}
-                    for i, time in enumerate(times)])
+    return [{"time": time, **{name: column[i] for name, column in values.items()}} for i, time in enumerate(times)]
 
 
 @app.route("/api/strategies")
@@ -223,20 +283,21 @@ def _spec(body):
     if path is None:
         abort(400, f"no strategy {body.get('strategy')!r}")
     return {"strategy": path, "settings": body.get("settings"), "params": body.get("params"),
-            "data": {"reader": current_app.config["BT_READER"], "path": current_app.config["BT_DATA"]}}
+            "data": {"reader": current_app.config["BT_READER"], "path": _folder(body.get("folder")),
+                     "symbols": body.get("symbols")}}
 
 
 @app.route("/api/preview", methods=["POST"])
 def run_preview():
     """
     The plots and signals of one symbol from the code on disk now, without a backtest:
-    {strategy, symbol, settings, params}, as for POST /api/runs. Returns {code, times, plots,
+    {strategy, symbol, settings, params, folder, symbols}, as for POST /api/runs. Returns {code, times, plots,
     signals}, see preview.calculate, or {error, traceback} if the code or a value is wrong. That
     is a 200 too: while code is being edited it is an ordinary answer.
     """
     body = request.get_json(silent=True)
     spec = _spec(body)
-    if body.get("symbol") not in _symbols(_reader()):
+    if body.get("symbol") not in _symbols(_reader(body.get("folder"))):
         abort(404, f"no prices for {body.get('symbol')!r}")
     return jsonify(preview(spec, body["symbol"]))
 
@@ -267,9 +328,10 @@ def code_events():
 @app.route("/api/runs", methods=["POST"])
 def submit_run():
     """
-    Starts a run: {strategy, settings, params}. strategy is a name from /api/strategies, settings
-    are Settings fields and params attributes of the strategy class, both optional. The prices
-    are the ones the chart reads. Returns 202 with {id} at once, the run goes on in a worker.
+    Starts a run: {strategy, settings, params, folder, symbols}. strategy is a name from /api/strategies,
+    settings are Settings fields and params attributes of the strategy class. folder is where the prices
+    are, BT_DATA without it, and symbols the ones to trade, all without it. Only strategy is needed.
+    Returns 202 with {id} at once, the run goes on in a worker.
     """
     spec = _spec(request.get_json(silent=True))
     try:
@@ -292,9 +354,10 @@ def _changed_settings(settings):
 def list_runs():
     """
     Every run, newest first: [{id, name, state, created, started, finished, error, strategy, params,
-    settings, statistics}]. Unlike /api/runs/<id>, settings has only the values that differ from
+    settings, statistics, walk_forward, data}]. Unlike /api/runs/<id>, settings has only the values that differ from
     the defaults, and statistics only a few of All's: [{name, value, unit}], null until the run is
     done. walk_forward is null, or the options of the walk-forward test the run is the result of.
+    data is {folder, default, count, symbols}, see _data, with the first 3 symbols.
     """
     service = _runs()
     runs = []
@@ -310,7 +373,7 @@ def list_runs():
                           for name in _LISTED_STATISTICS]
         runs.append({**run, "strategy": _strategy_name(spec["strategy"]), "params": spec["params"],
                      "settings": _changed_settings(spec["settings"]), "statistics": statistics,
-                     "walk_forward": spec.get("walk_forward")})
+                     "walk_forward": spec.get("walk_forward"), "data": _data(spec, most=3)})
     return jsonify(runs)
 
 
@@ -318,7 +381,7 @@ def list_runs():
 def run_status(run_id):
     """
     {id, name, state, created, started, finished, error, code, code_changed, strategy, settings, params,
-    walk_forward}, and the summary statistics once done. strategy is its name in /api/strategies, or null if it
+    walk_forward, data}, and the summary statistics once done. strategy is its name in /api/strategies, or null if it
     isn't listed. code_changed tells whether the strategy's file is different now, null for runs
     saved before this was kept.
     """
@@ -326,7 +389,7 @@ def run_status(run_id):
     status = service.status(run_id)
     spec = service.spec(run_id)
     status.update(strategy=_strategy_name(spec["strategy"]), settings=spec["settings"], params=spec["params"],
-                  walk_forward=spec.get("walk_forward"),
+                  walk_forward=spec.get("walk_forward"), data=_data(spec),
                   code_changed=status["code"] != code_hash(spec["strategy"]) if status.get("code") else None)
     if status["state"] == "done":
         status["statistics"] = service.statistics(run_id)
@@ -482,8 +545,8 @@ def _grid(spec):
 @app.route("/api/optimizations", methods=["POST"])
 def submit_optimization():
     """
-    Starts a run for every combination of values: {strategy, settings, params, grid}, as for POST
-    /api/runs, and grid is {name: [values]}, a name being a param or a setting. With walk_forward,
+    Starts a run for every combination of values: {strategy, settings, params, folder, symbols, grid}, as
+    for POST /api/runs, and grid is {name: [values]}, a name being a param or a setting. With walk_forward,
     {train_months, test_months, sort_by, anchored}, it is a walk-forward test. Returns 202 with
     {id} at once.
     """
@@ -513,7 +576,7 @@ def list_optimizations():
 @app.route("/api/optimizations/<job_id>")
 def optimization(job_id):
     """
-    {id, state, created, started, finished, error, total, code_changed, strategy, params, settings,
+    {id, state, created, started, finished, error, total, code_changed, strategy, params, settings, data,
     grid: [{name, values}], statistics: [{name, unit}], rows: [{values, statistics, error}]}. rows
     are the combinations finished so far, in that order. A walk-forward test has no rows, but
     walk_forward: its options, windows: [{train, test, values, statistics}], window_statistics as
@@ -533,7 +596,7 @@ def optimization(job_id):
         status.update(walk_forward=options, windows=service.windows(job_id), window_statistics=[
             {"name": f"{period} {name}", "unit": UNITS[name]} for name in names for period in ("Train", "Test")])
     return jsonify({**status, "strategy": _strategy_name(spec["strategy"]), "params": spec["params"],
-                    "settings": spec["settings"], "grid": _grid(spec), "rows": rows,
+                    "settings": spec["settings"], "data": _data(spec), "grid": _grid(spec), "rows": rows,
                     "statistics": [{"name": name, "unit": UNITS[name]} for name in _OPTIMIZED_STATISTICS],
                     "code_changed": status["code"] != code_hash(spec["strategy"]) if status.get("code") else None})
 

@@ -51,7 +51,11 @@ Flask UI: `/chart` shows candlesticks and volume for one symbol with TradingView
 Charts 5.4.0 (pinned from unpkg with an integrity hash; its license requires the TradingView credit
 and link under the chart). Data comes from `/api/symbols` and `/api/bars/<symbol>?start=&end=` in
 [Middleware/routes.py](Middleware/routes.py), read with `ReaderFactory(BT_READER, BT_DATA)`
-(environment variables, default `csv_files` and `Tests/MultiCharts/data`):
+(environment variables, default `csv_files` and `Tests/MultiCharts/data`). The page can choose another folder and
+some of its stocks: `?folder=` on these two, `folder` and `symbols` in the body of runs, previews and optimizations.
+The Browse button opens the system's folder window from the server ([Middleware/folder_dialog.py](Middleware/folder_dialog.py)).
+A spec's `data` keeps both, `open_reader` in `runs.py` reads it, and `ReaderFactory(..., symbols=[...])` does the choosing.
+A CSV needs the columns Date, Open, High, Low and Close, spelled like this, or reading it raises `ValueError`:
 
 ```bash
 uv run flask --app Middleware run            # --debug, or Middleware/start_flask.ps1, to work on the app itself

@@ -273,6 +273,85 @@ class TestApi(unittest.TestCase):
         self.assertEqual(sum(bin["count"] for bin in bins), 201)
         self.assertLess(len(bins), 42)
 
+    def make_folder(self):
+        """Another folder of prices: MINE.csv, which is AAPL's, and files that aren't good prices."""
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        shutil.copyfile(os.path.join(FOLDER, "AAPL.csv"), os.path.join(folder, "MINE.csv"))
+        with open(os.path.join(folder, "lower.csv"), "w") as file:
+            file.write("date,open,high,low,close\n2024-01-02,1,1,1,1\n")
+        with open(os.path.join(folder, "notes.txt"), "w") as file:
+            file.write("not prices")
+        os.mkdir(os.path.join(folder, "old.csv"))
+        return folder
+
+    def test_a_run_of_some_symbols(self):
+        for symbols in (["AAPL"], ["JPM", "AAPL"]):
+            with self.subTest(symbols=symbols):
+                run_id = self.client.post("/api/runs", json={"strategy": "SMA long", "symbols": symbols}).get_json()["id"]
+                run = self.get(f"/api/runs/{run_id}")
+                self.assertEqual(run["state"], "done", run.get("error"))
+                self.assertEqual(run["data"], {"folder": FOLDER, "default": True, "count": len(symbols), "symbols": sorted(symbols)})
+                expected = StrategySMALong("x").run(ReaderFactory("csv_files", FOLDER, symbols))
+                self.assertEqual(set(expected.trade_list[C.SYMBOL]), set(symbols))
+                self.assertAlmostEqual(run["statistics"]["All"]["Net profit"], expected.statistics.summary["All"]["Net profit"])
+        # one symbol of the folder gives the same as its file alone
+        alone = StrategySMALong("x").run(ReaderFactory("csv_file", os.path.join(FOLDER, "AAPL.csv")))
+        chosen = StrategySMALong("x").run(ReaderFactory("csv_files", FOLDER, ["AAPL"]))
+        pd.testing.assert_frame_equal(alone.trade_list, chosen.trade_list)
+
+        # a run of all of them keeps their names too, and the list has the first 3
+        self.assertEqual(self.get(f"/api/runs/{self.run_id}")["data"]["symbols"], self.get("/api/symbols"))
+        listed = next(run for run in self.get("/api/runs") if run["id"] == self.run_id)
+        self.assertEqual(listed["data"], {"folder": FOLDER, "default": True, "count": 6, "symbols": ["AA", "AAPL", "DDD"]})
+        for symbols in ([], ["AAPL", "NOPE"], "AAPL", [["AAPL"]]):
+            with self.subTest(symbols=symbols):
+                self.assertEqual(self.client.post("/api/runs", json={"strategy": "SMA long", "symbols": symbols}).status_code, 400)
+
+    def test_another_folder(self):
+        folder = self.make_folder()
+        url = f"?folder={folder}"
+        self.assertEqual(self.get("/api/symbols" + url), ["MINE", "lower"])
+        # as Windows copies a path
+        self.assertEqual(self.get(f'/api/symbols?folder="{folder}"'), ["MINE", "lower"])
+        self.assertEqual(self.get("/api/bars/MINE" + url), self.get("/api/bars/AAPL"))
+        self.assertIn("no column Date, Open, High, Low, Close", self.get("/api/bars/lower" + url, status=400)["error"])
+        self.assertIn("there is no folder", self.get("/api/symbols?folder=no/such/folder", status=400)["error"])
+
+        body = {"strategy": "SMA long", "folder": folder, "symbols": ["MINE"]}
+        run = self.get(f"/api/runs/{self.client.post('/api/runs', json=body).get_json()['id']}")
+        self.assertEqual(run["data"], {"folder": folder, "default": False, "count": 1, "symbols": ["MINE"]})
+        expected = StrategySMALong("x").run(ReaderFactory("csv_files", FOLDER, ["AAPL"]))
+        self.assertAlmostEqual(run["statistics"]["All"]["Net profit"], expected.statistics.summary["All"]["Net profit"])
+        self.assertEqual(self.client.post("/api/runs", json={**body, "folder": "no/such/folder"}).status_code, 400)
+        self.assertEqual(self.client.post("/api/runs", json={**body, "folder": 5}).status_code, 400)
+
+    def test_browsing_for_a_folder(self):
+        def browse(**headers):
+            return self.client.post("/api/choose-folder", json={"folder": FOLDER}, headers=headers)
+        with mock.patch("Middleware.routes.choose_folder", return_value="C:\\prices") as window:
+            self.assertEqual(browse().get_json(), {"folder": "C:\\prices"})
+            window.assert_called_once_with(FOLDER)
+            self.assertEqual(browse(**{"Sec-Fetch-Site": "cross-site"}).status_code, 403)
+            window.assert_called_once()
+        with mock.patch("Middleware.routes.choose_folder", return_value=None):
+            self.assertEqual(browse().get_json(), {"folder": None})
+        # without a screen, and the next one can still open
+        with mock.patch("Middleware.routes.choose_folder", side_effect=RuntimeError("no display")):
+            for _ in range(2):
+                response = browse()
+                self.assertEqual(response.status_code, 500)
+                self.assertIn("type the path instead: no display", response.get_json()["error"])
+        # one window at a time
+        with mock.patch("Middleware.routes.choose_folder", side_effect=lambda start: browse().status_code):
+            self.assertEqual(browse().get_json(), {"folder": 409})
+
+    def test_other_websites_cant_choose_a_folder(self):
+        for site, status in (("cross-site", 403), ("same-site", 403), ("same-origin", 200), ("none", 200)):
+            with self.subTest(site=site):
+                response = self.client.get(f"/api/symbols?folder={FOLDER}", headers={"Sec-Fetch-Site": site})
+                self.assertEqual(response.status_code, status)
+
     def test_bad_runs(self):
         self.assertEqual(self.client.post("/api/runs", json={"strategy": "nope"}).status_code, 400)
         self.assertEqual(self.client.post("/api/runs", json={"strategy": "SMA long",

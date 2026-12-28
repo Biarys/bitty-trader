@@ -156,6 +156,125 @@ class TestChartPage(unittest.TestCase):
         self.assertEqual(self.page.evaluate("candles.data().length"), len(bars))
         self.assertEqual(self.page.evaluate("candles.data().at(-1).close"), bars[-1]["close"])
 
+    def test_choosing_stocks(self):
+        self.open("/chart?symbol=JPM")
+        self.page.select_option("#strategy", "SMA long")
+        self.assertEqual(self.text("#stocks-count"), "6 of 6")
+        self.page.click("#stocks-box summary")
+        self.page.click("#stocks-none")
+        self.page.click("#run")
+        self.wait_for_text("#run-status", "tick at least one stock")
+        # one stock, and the chart moves to it
+        self.page.check('#stocks input[value="AAPL"]')
+        self.assertEqual(self.text("#stocks-count"), "AAPL")
+        self.page.click("#run")
+        self.wait_for_text("#run-status", "net profit .* trades on AAPL")
+        run_id = self.query()["run"]
+        self.assertEqual(self.api(f"/api/runs/{run_id}")["data"]["symbols"], ["AAPL"])
+        self.assertEqual(self.page.evaluate("markers.markers().length"), self.marker_count("AAPL", run_id))
+        self.page.click("#tab-runs")
+        self.assertIn("SMA longAAPLdefaults", self.page.locator(f'#runs tr[data-id="{run_id}"]').text_content())
+
+        # the older run is of all, and back
+        for run, count in ((self.run_id, "6 of 6"), (run_id, "AAPL")):
+            self.page.locator(f'#runs tr[data-id="{run}"] button').first.click()
+            self.wait_for_text("#run-status", f"{run}: net profit")
+            self.assertEqual(self.text("#stocks-count"), count)
+            self.page.click("#tab-runs")
+
+        # two, which closes the run, and they are kept for the next visit
+        self.page.check('#stocks input[value="JPM"]')
+        self.assertNotIn("run", self.query())
+        self.open("/chart?symbol=JPM")
+        self.assertEqual(self.text("#stocks-count"), "2 of 6")
+        self.page.click("#stocks-box summary")
+        self.page.click("#stocks-shown")
+        self.assertEqual(self.text("#stocks-count"), "JPM")
+        self.page.click("#stocks-all")
+        self.assertEqual(self.text("#stocks-count"), "6 of 6")
+
+    def test_choosing_a_folder(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        shutil.copyfile(os.path.join(FOLDER, "DY.csv"), os.path.join(folder, "MINE.csv"))
+        shutil.copyfile(os.path.join(FOLDER, "DDD.csv"), os.path.join(folder, "OTHER.csv"))
+        with open(os.path.join(folder, "bad.csv"), "w") as file:
+            file.write("date,close\n2024-01-02,1\n")
+        bars = len(self.api("/api/bars/DY"))
+        self.open("/chart?symbol=AAPL")
+        self.page.select_option("#strategy", "SMA long")
+        self.page.fill("#folder", folder)
+        self.page.press("#folder", "Enter")
+        self.wait_for_text("#status", f"^{bars} bars$")
+        self.assertEqual(self.page.locator("#symbol option").all_text_contents(), ["MINE", "OTHER", "bad"])
+        self.wait_for_text("#preview-status", "Live preview of MINE")
+
+        # a file with other column names says so
+        self.page.select_option("#symbol", "bad")
+        self.wait_for_text("#status", "no column Date, Open, High, Low, Close")
+        self.assertEqual(self.page.evaluate("candles.data().length"), 0)
+        self.page.select_option("#symbol", "MINE")
+        self.wait_for_text("#status", f"^{bars} bars$")
+
+        self.page.click("#stocks-box summary")
+        self.page.uncheck('#stocks input[value="bad"]')
+        self.page.click("#run")
+        self.wait_for_text("#run-status", "net profit .* trades on MINE")
+        run_id = self.query()["run"]
+        self.assertEqual(self.api(f"/api/runs/{run_id}")["data"],
+                         {"folder": folder, "default": False, "count": 2, "symbols": ["MINE", "OTHER"]})
+
+        # a run of the default folder brings it back, and this one its own
+        self.page.click("#tab-runs")
+        self.page.locator(f'#runs tr[data-id="{self.run_id}"] button').first.click()
+        self.wait_for_text("#run-status", f"{self.run_id}: net profit")
+        self.assertEqual(self.page.locator("#folder").input_value(), FOLDER)
+        self.assertEqual(self.page.locator("#symbol option").count(), 6)
+        self.page.click("#tab-runs")
+        self.page.locator(f'#runs tr[data-id="{run_id}"] button').first.click()
+        self.wait_for_text("#run-status", f"{run_id}: net profit")
+        self.assertEqual(self.text("#stocks-count"), "2 of 3")
+        self.assertEqual(self.page.evaluate("markers.markers().length"), self.marker_count("MINE", run_id))
+
+        # a run is still shown once its folder is gone
+        shutil.rmtree(folder)
+        self.open_without_bars(f"/chart?run={run_id}")
+        self.wait_for_text("#run-status", f"{run_id}: net profit")
+        self.assertIn("there is no folder", self.text("#folder-error"))
+        self.assertGreater(self.page.evaluate("equitySeries.data().length"), 0)
+
+        # an empty box is the default folder
+        self.page.fill("#folder", "")
+        self.page.press("#folder", "Enter")
+        self.wait_for_text("#status", r"\d+ bars")
+        self.assertEqual(self.page.locator("#folder").input_value(), FOLDER)
+        self.assertEqual(self.text("#folder-error"), "")
+        # the browser logs each refused request
+        self.assertTrue(all("400" in error for error in self.errors), self.errors)
+        self.errors.clear()
+
+    def test_browsing_for_a_folder(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        shutil.copyfile(os.path.join(FOLDER, "DDD.csv"), os.path.join(folder, "MINE.csv"))
+        self.open("/chart?symbol=AAPL")
+        self.page.select_option("#strategy", "SMA long")
+        with mock.patch("Middleware.routes.choose_folder", side_effect=[None, folder]) as window:
+            # cancelled: nothing changes
+            self.page.click("#folder-browse")
+            self.page.wait_for_function("!document.getElementById('folder-browse').disabled")
+            self.assertEqual(self.page.locator("#folder").input_value(), FOLDER)
+            self.page.click("#folder-browse")
+            self.wait_for_text("#stocks-count", "^MINE$")
+            window.assert_called_with(FOLDER)
+        self.assertEqual(self.page.locator("#folder").input_value(), folder)
+        self.wait_for_text("#status", f"^{len(self.api('/api/bars/DDD'))} bars$")
+        self.wait_for_text("#preview-status", "Live preview of MINE")
+
+    def open_without_bars(self, path):
+        self.page.goto(f"{self.base}{path}")
+        self.page.wait_for_function("document.getElementById('strategy').options.length > 0")
+
     def test_run_button_draws_the_trades(self):
         self.open("/chart?symbol=AAPL")
         self.page.select_option("#strategy", "SMA long")
@@ -206,6 +325,10 @@ class TestChartPage(unittest.TestCase):
         self.assertEqual(self.page.evaluate(lengths), [len(equity)] * 3)
         self.assertAlmostEqual(self.page.evaluate("drawdownSeries.data().at(-1).value"), equity[-1]["drawdown"] * 100)
         self.assertEqual(self.page.evaluate("chart.panes().length"), 4)
+        # only the equity is on a log scale (1), and a pane added later isn't
+        modes = "[candles, equitySeries, drawdownSeries].map(series => series.priceScale().options().mode)"
+        self.assertEqual(self.page.evaluate(modes), [0, 1, 0])
+        self.assertEqual(self.page.evaluate("chart.options().rightPriceScale.mode"), 0)
 
         statistics = {row["name"]: row["values"]["All"] for row in self.api(f"/api/runs/{self.run_id}/statistics")["rows"]}
         net_profit = self.page.locator('#statistics tr[data-name="Net profit"] td').nth(1).text_content()
@@ -636,6 +759,8 @@ class TestChartPage(unittest.TestCase):
             self.page.wait_for_function("count => lines.length === count", arg=len(ids))
             drawn = dict(self.page.evaluate("lines.map(line => [line.run.id, line.equity.data().at(-1).value])"))
             self.assertEqual(set(drawn), set(ids))
+            modes = "[lines[0].equity, lines[0].drawdown].map(series => series.priceScale().options().mode)"
+            self.assertEqual(self.page.evaluate(modes), [1, 0])
             for run_id in ids:
                 self.assertAlmostEqual(drawn[run_id], ends[run_id], 4)
             order = self.page.evaluate("shown.map(({ run }) => run.id)")

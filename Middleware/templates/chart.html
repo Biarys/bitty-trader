@@ -14,6 +14,10 @@
              border-right: 1px solid #dee2e6; }
     #panel > label, #optimizer > label { font-size: 0.8rem; margin-bottom: 0; }
     #panel pre { white-space: pre-wrap; }
+    #stocks { max-height: 12rem; overflow-y: auto; border: 1px solid #ced4da; border-radius: 0.2rem; padding: 0.25rem 0.5rem;
+              display: grid; grid-template-columns: repeat(auto-fill, minmax(5rem, 1fr)); gap: 0 0.5rem; }
+    #stocks:empty { display: none; }
+    #stocks label { font-size: 0.8rem; margin: 0; overflow-wrap: anywhere; }
     #layout > main { flex: 1 1 0; min-width: 0; padding: 0.5rem 1rem; }
     #tabs .nav-link:disabled { color: #adb5bd; }
     #tabs .nav-link { background: none; }
@@ -77,7 +81,22 @@
 {% block content %}
 <div id="layout">
     <aside id="panel">
-        <label for="symbol">Symbol <span id="status" class="text-muted ml-1"></span></label>
+        <label for="folder" title="A folder on the server's computer, with a CSV per stock named after its symbol. The first line of each is Date,Open,High,Low,Close,Volume. Empty is the default folder">Data folder <small class="text-muted">&#9432;</small></label>
+        <div class="input-group input-group-sm">
+            <input id="folder" type="text" class="form-control" spellcheck="false" autocomplete="off">
+            {% if can_browse %}<div class="input-group-append"><button id="folder-browse" type="button" class="btn btn-outline-secondary">Browse</button></div>{% endif %}
+        </div>
+        <div id="folder-error" class="small text-danger" role="alert"></div>
+        <details id="stocks-box" class="mt-2">
+            <summary>Stocks to trade: <span id="stocks-count"></span></summary>
+            <div class="small">
+                <button id="stocks-all" type="button" class="btn btn-link btn-sm p-0 mr-2">All</button>
+                <button id="stocks-none" type="button" class="btn btn-link btn-sm p-0 mr-2">None</button>
+                <button id="stocks-shown" type="button" class="btn btn-link btn-sm p-0">Only the one on the chart</button>
+            </div>
+            <div id="stocks"></div>
+        </details>
+        <label for="symbol" class="mt-2">Symbol on the chart <span id="status" class="text-muted ml-1"></span></label>
         <select id="symbol" class="form-control form-control-sm"></select>
         <label for="strategy" class="mt-2">Strategy</label>
         <select id="strategy" class="form-control form-control-sm"></select>
@@ -282,6 +301,8 @@
             topLineColor: DOWN, topFillColor1: "transparent", topFillColor2: "transparent",
             lineWidth: 1, title: "Drawdown", priceFormat: { type: "percent" }, priceLineVisible: false,
         }, first + 1);
+        // the equity's log scale became the default of new panes: this pane and the default back to normal
+        drawdownSeries.priceScale().applyOptions({ mode: LightweightCharts.PriceScaleMode.Normal });
         sizePanes();
     }
 
@@ -306,6 +327,124 @@
     }
 
     const money = value => value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+    // Where the prices come from, and the stocks that backtests, optimizations and walk-forward tests trade
+    const DEFAULT_FOLDER = {{ folder|tojson }};
+    const folderInput = document.getElementById("folder"), folderError = document.getElementById("folder-error");
+    const stocksList = document.getElementById("stocks");
+    // the folder whose symbols are listed
+    let folder = null, folderRequest = 0;
+
+    const stockBoxes = () => [...stocksList.querySelectorAll("input")];
+    const tickedStocks = () => stockBoxes().filter(box => box.checked).map(box => box.value);
+
+    // wanted: the symbols to tick, null for all
+    function tickStocks(wanted) {
+        const names = wanted && new Set(wanted);
+        for (const box of stockBoxes()) box.checked = !names || names.has(box.value);
+        showStocksCount(wanted ? wanted.filter(name => !stockBoxes().some(box => box.value === name)) : []);
+    }
+
+    function showStocksCount(gone = []) {
+        const ticked = tickedStocks();
+        document.getElementById("stocks-count").textContent = (ticked.length === 1 ? ticked[0] : `${ticked.length} of ${stockBoxes().length}`) +
+            (gone.length ? `. No prices any more for ${gone.join(", ")}` : "");
+    }
+
+    // {folder, symbols} for the API. No symbols if all are ticked, which means all
+    function dataValues() {
+        const ticked = tickedStocks();
+        return ticked.length === stockBoxes().length ? { folder } : { folder, symbols: ticked };
+    }
+
+    function checkStocks() {
+        if (!tickedStocks().length) throw new Error("tick at least one stock under Stocks to trade");
+    }
+
+    // the choice of the user, for the next visit
+    const saveData = () => localStorage.setItem("data", JSON.stringify(dataValues()));
+
+    // lists the symbols of a folder and ticks them. The chart still has to be drawn, see show. False if
+    // another folder was chosen meanwhile
+    async function loadFolder(path, ticked = null, symbol = select.value) {
+        const request = ++folderRequest;
+        let symbols = [], message = "";
+        try {
+            symbols = await send("GET", `/api/symbols?folder=${encodeURIComponent(path)}`);
+            if (!symbols.length) message = "No CSV files in this folder";
+        } catch (error) {
+            message = error.message;
+        }
+        if (request !== folderRequest) return false;
+        folder = folderInput.value = folderInput.title = path;
+        folderError.textContent = message;
+        select.replaceChildren(...symbols.map(name => new Option(name, name)));
+        if (symbols.includes(symbol)) select.value = symbol;
+        stocksList.replaceChildren(...symbols.map(name => {
+            const label = document.createElement("label");
+            label.append(Object.assign(document.createElement("input"), { type: "checkbox", className: "mr-1", value: name }), name);
+            return label;
+        }));
+        tickStocks(ticked);
+        return true;
+    }
+
+    // the chart shows a stock that is traded, if there is one. True if that changed the symbol
+    function showTraded() {
+        const ticked = tickedStocks();
+        if (!ticked.length || ticked.includes(select.value)) return false;
+        select.value = ticked[0];
+        return true;
+    }
+
+    // puts the folder and the stocks of a run or an optimization in the form, and on the chart
+    async function useData(data) {
+        const changed = data.folder !== folder;
+        if (!changed) tickStocks(data.symbols);
+        else if (!await loadFolder(data.folder, data.symbols)) return;
+        if (showTraded() || changed) await show(select.value);
+    }
+
+    async function changeFolder() {
+        const path = folderInput.value.trim() || DEFAULT_FOLDER;
+        if (path === folder) { folderInput.value = path; return; }
+        closeRun();
+        clearPreview();
+        if (!await loadFolder(path)) return;
+        saveData();
+        await show(select.value);
+        showPreview();
+    }
+
+    function stocksChanged() {
+        showStocksCount();
+        saveData();
+        closeRun();
+        showPreview();   // a universe compares the stocks chosen
+    }
+
+    // the system's own folder window, which the server opens: a browser keeps a chosen path to itself
+    async function browseFolder({ target: button }) {
+        button.disabled = true;
+        folderError.textContent = "";
+        try {
+            const chosen = await send("POST", "/api/choose-folder", { folder });
+            if (chosen.folder === null) return;
+            folderInput.value = chosen.folder;
+            await changeFolder();
+        } catch (error) {
+            folderError.textContent = error.message;
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    folderInput.addEventListener("change", changeFolder);
+    document.getElementById("folder-browse")?.addEventListener("click", browseFolder);
+    stocksList.addEventListener("change", stocksChanged);
+    for (const [id, wanted] of [["stocks-all", () => null], ["stocks-none", () => []], ["stocks-shown", () => [select.value]]]) {
+        document.getElementById(id).addEventListener("click", () => { tickStocks(wanted()); stocksChanged(); });
+    }
 
     // an entry marker and, once closed, an exit marker. Longs buy below the bar and sell above.
     // text isn't drawn, it is shown in #hover
@@ -826,13 +965,15 @@
         const request = ++previewRequest;
         const shownRun = runId;
         const symbol = select.value;
-        if (!strategySelect.value || !symbol) return;
+        if (!strategySelect.value || !symbol) { previewStatus.textContent = "\u00a0"; return; }
+        // it is for the symbol shown, even if no stock is ticked
+        const data = tickedStocks().length ? dataValues() : { folder };
         previewStatus.textContent = "Updating the preview...";
         try {
             const response = await fetch("/api/preview", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ strategy: strategySelect.value, symbol, ...formValues() }),
+                body: JSON.stringify({ strategy: strategySelect.value, symbol, ...data, ...formValues() }),
             });
             const text = await response.text();
             if (request !== previewRequest) return;   // a newer one is on its way
@@ -984,6 +1125,8 @@
                 if (runId !== id) return;
             }
             fillForm(run.params, run.settings);
+            await useData(run.data);
+            if (runId !== id) return;
             showPreview();
             await follow(id);
         } catch (error) {
@@ -1034,13 +1177,16 @@
     async function startRun() {
         runButton.disabled = true;
         try {
+            checkStocks();
             const response = await fetch("/api/runs", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ strategy: strategySelect.value, ...formValues() }),
+                body: JSON.stringify({ strategy: strategySelect.value, ...dataValues(), ...formValues() }),
             });
             if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `${response.status}`);
-            await follow((await response.json()).id);
+            const { id } = await response.json();
+            if (showTraded()) await changeSymbol(select.value);
+            await follow(id);
         } catch (error) {
             runStatus.textContent = `Could not run: ${error.message}`;
         } finally {
@@ -1192,12 +1338,13 @@
         optimizeButton.disabled = true;
         showOptimizeError("");
         try {
+            checkStocks();
             const values = gridValues();
             if (!Object.keys(values).length) throw new Error("Fill in start, stop and step for at least one value");
             const response = await fetch("/api/optimizations", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ strategy: strategySelect.value, ...formValues(), grid: values, walk_forward: walkForwardOptions() }),
+                body: JSON.stringify({ strategy: strategySelect.value, ...dataValues(), ...formValues(), grid: values, walk_forward: walkForwardOptions() }),
             });
             if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `${response.status}`);
             const { id } = await response.json();
@@ -1412,6 +1559,8 @@
         }
         fillForm(job.params, job.settings);
         fillForm(values, values);
+        await useData(job.data);
+        if (optimization?.id !== job.id || runId) return;   // something else was chosen meanwhile
         runStatus.textContent = `${describe(values)} is in the form. Run shows its trades`;
         runStatus.title = "";
         showPreview();
@@ -1447,13 +1596,17 @@
         showPreview();
     }
 
+    // draws the symbol's prices, or none for "", when the folder has no symbols
     async function show(symbol) {
-        status.textContent = "Loading...";
+        status.textContent = symbol ? "Loading..." : "";
         barTimes = [];
         markTrade();
+        const from = folder;
+        const isShown = () => select.value === symbol && folder === from;   // or another one was chosen meanwhile
+        if (!symbol) { clearBars(); return; }
         try {
-            const bars = await getJson(`/api/bars/${encodeURIComponent(symbol)}`);
-            if (select.value !== symbol) return;   // another one was chosen meanwhile
+            const bars = await send("GET", `/api/bars/${encodeURIComponent(symbol)}?folder=${encodeURIComponent(from)}`);
+            if (!isShown()) return;
             barTimes = bars.map(bar => bar.time);
             candles.setData(bars.map(({ time, open, high, low, close }) => ({ time, open, high, low, close })));
             volume.setData(bars.filter(bar => "volume" in bar).map(bar => ({
@@ -1472,18 +1625,23 @@
                 if (runId === id) runStatus.textContent = `${runTitle()}: ${count} trades on ${symbol}`;
             }
         } catch (error) {
+            if (!isShown()) return;
+            clearBars();
             status.textContent = `Could not load ${symbol}: ${error.message}`;
         }
     }
 
+    function clearBars() {
+        candles.setData([]);
+        volume.setData([]);
+    }
+
     async function start() {
-        const symbols = await getJson("/api/symbols");
-        for (const symbol of symbols) select.add(new Option(symbol, symbol));
+        const saved = JSON.parse(localStorage.getItem("data") || "{}");
         const wanted = new URLSearchParams(location.search).get("symbol");
-        if (symbols.includes(wanted)) select.value = wanted;
+        await loadFolder(saved.folder || DEFAULT_FOLDER, saved.symbols, wanted);
         select.addEventListener("change", () => changeSymbol(select.value));
         document.getElementById("trades-shown-only").addEventListener("change", showTradeList);
-        if (!symbols.length) { status.textContent = "No symbols in the data folder"; return; }
         await show(select.value);
 
         for (const name of await getJson("/api/strategies")) strategySelect.add(new Option(name, name));

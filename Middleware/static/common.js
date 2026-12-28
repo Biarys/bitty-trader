@@ -134,6 +134,12 @@ const changedValues = run => {
     return values.join(", ") || "defaults";
 };
 
+// the stocks a run used, from its data in the API
+function stocksText({ count, symbols }) {
+    if (count === null) return "all";   // saved before the symbols were kept
+    return count > 3 ? `${count.toLocaleString()} stocks` : symbols.join(", ");
+}
+
 /*
 Fills table with the runs of /api/runs. Each has a checkbox to compare it: chosen is a Set of run
 ids, which the checkboxes change before onChoose() is called. onClick(run) is for the rest of the row.
@@ -142,7 +148,7 @@ actions is {text: action(run)}, a button for each at the end of the row.
 function drawRuns(table, runs, { chosen, onChoose, onClick, actions = {} }) {
     const names = (runs.find(run => run.statistics)?.statistics || []).map(statistic => statistic.name);
     const head = document.createElement("tr");
-    for (const name of ["Compare", "Created", "Name", "Strategy", "Changed values", "State", ...names]) head.append(cell(name, "th"));
+    for (const name of ["Compare", "Created", "Name", "Strategy", "Stocks", "Changed values", "State", ...names]) head.append(cell(name, "th"));
     if (Object.keys(actions).length) head.append(cell("", "th"));
     table.tHead.replaceChildren(head);
     table.tBodies[0].replaceChildren(...runs.map(run => {
@@ -165,7 +171,9 @@ function drawRuns(table, runs, { chosen, onChoose, onClick, actions = {} }) {
         const state = cell(run.state);
         if (run.state === "failed") state.className = "text-danger";
         state.title = run.error || "";
-        tr.append(first, second, cell(run.name || ""), cell(run.strategy || "(not listed)"), cell(changedValues(run)), state);
+        const stocks = cell(stocksText(run.data) + (run.data.default ? "" : ` in ${run.data.folder}`));
+        stocks.title = run.data.folder;
+        tr.append(first, second, cell(run.name || ""), cell(run.strategy || "(not listed)"), stocks, cell(changedValues(run)), state);
         for (const name of names) {
             const { value, unit } = run.statistics?.find(statistic => statistic.name === name) || {};
             const td = cell(formatStatistic(value, unit));

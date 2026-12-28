@@ -96,6 +96,20 @@ class TestOptimizations(unittest.TestCase):
         self.assertEqual((status["state"], status["total"]), ("done", 4), status.get("error"))
         self.check_rows(service.results(job_id))
 
+    def test_some_symbols(self):
+        service = OptimizationService(self.folder, workers=0, runs=self.runs)
+        spec = {**SPEC, "data": {**DATA, "symbols": ["AAPL"]}, "grid": {"fast": [5, 10]}}
+        rows = service.results(service.submit(spec))
+        expected = optimize(type("Slow30", (StrategySMALong,), {"slow": 30}), ReaderFactory(DATA["reader"], DATA["path"], ["AAPL"]),
+                            {"fast": [5, 10]}, settings=Settings(buy_on="Open", buy_delay=1), sort_by=None)
+        self.assertEqual([row["statistics"]["Net profit"] for row in rows], expected["Net profit"].tolist())
+
+        # the run of a walk-forward test keeps them
+        job_id = service.submit({**spec, "walk_forward": {"train_months": 240, "test_months": 120}})
+        run_id = service.status(job_id)["run"]
+        self.addCleanup(shutil.rmtree, os.path.join(self.runs, run_id))
+        self.assertEqual(self.client.get(f"/api/runs/{run_id}").get_json()["data"]["symbols"], ["AAPL"])
+
     def test_in_a_process_of_its_own(self):
         service = OptimizationService(self.folder, workers=2)
         job_id = service.submit(SPEC)

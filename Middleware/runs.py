@@ -7,14 +7,16 @@ A run is asked for with a spec, plain JSON that is enough to repeat it:
     {"strategy": "main:StrategySMALong",            # module:class
      "settings": {"buy_on": "Open", "margin": 0.5},  # Settings fields, the rest default
      "params": {"fast": 10},                         # see strategy_params
-     "data": {"reader": "csv_files", "path": "Tests/MultiCharts/data"}}
+     "data": {"reader": "csv_files", "path": "Tests/MultiCharts/data",
+              "symbols": ["AAPL", "JPM"]}}               # without it, every asset there is now
 
 A finished walk-forward test (see optimizations.py) is saved as a run too. Its spec also has
 walk_forward: the test's options, and varied, the names of the values that changed on the way.
 
 Each run gets a folder, runs/<id>/:
 
-    spec.json        the spec, with every Settings field filled in
+    spec.json        the spec, with every Settings field and the symbols filled in. Runs saved before
+                     have no symbols: they used every asset
     status.json      state (queued, running, done, failed), times, the error, code: a hash of
                      the strategy's file, and code_file: where that file is
     strategy.txt     a copy of the strategy's file as the run used it. Not .py, so that it is never
@@ -50,7 +52,7 @@ import numpy as np
 import pandas as pd
 
 from Backtest import constants as C
-from Backtest.data_reader import ReaderFactory
+from Backtest.data_reader import ReaderFactory, symbol_name
 from Backtest.settings import Settings
 from .strategy_code import load_strategy, source_hash, strategy_source, version
 
@@ -282,8 +284,13 @@ def check_needs(strategy, settings):
         raise ValueError("backtest_engine 'spark' needs Java, which isn't installed")
 
 
+def open_reader(data):
+    """The ReaderFactory of a spec's data."""
+    return ReaderFactory(data.get("reader"), data.get("path"), data.get("symbols"))
+
+
 def _check(spec):
-    """The spec with defaults and every Settings field filled in, or ValueError."""
+    """The spec with defaults, every Settings field and the symbols filled in, or ValueError."""
     if not isinstance(spec, dict):
         raise ValueError("the spec must be a JSON object")
     strategy = load_strategy(spec.get("strategy"))
@@ -297,10 +304,12 @@ def _check(spec):
     check_needs(strategy, settings)
     data = spec.get("data") or {}
     try:
-        ReaderFactory(data.get("reader"), data.get("path"))
+        symbols = [symbol_name(key) for key in open_reader(data).keys]
     except Exception as error:
-        raise ValueError(f"can't read the data {data}: {error}") from error
-    return {"strategy": spec["strategy"], "settings": asdict(settings), "params": params, "data": data}
+        raise ValueError(f"can't read the data in {data.get('path')!r}: {error}") from error
+    if not symbols:
+        raise ValueError(f"there are no prices in {data.get('path')!r}")
+    return {"strategy": spec["strategy"], "settings": asdict(settings), "params": params, "data": {**data, "symbols": symbols}}
 
 
 def _execute(spec, folder):
@@ -313,7 +322,7 @@ def _execute(spec, folder):
         run = strategy(strategy.__name__, settings=Settings(**spec["settings"]))
         for name, value in spec["params"].items():
             setattr(run, name, value)
-        result = run.run(ReaderFactory(spec["data"]["reader"], spec["data"]["path"]))
+        result = run.run(open_reader(spec["data"]))
 
         _save_result(folder, result)
         _set_status(folder, DONE, finished=_now())

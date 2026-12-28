@@ -19,10 +19,10 @@ import numpy as np
 import pandas as pd
 
 from Backtest import constants as C
-from Backtest.data_reader import ReaderFactory
+from Backtest.data_reader import symbol_name
 from Backtest.engines import PandasEngine, _member
 from Backtest.settings import Settings
-from .runs import _check
+from .runs import _check, open_reader
 from .strategy_code import code_hash, load_strategy
 
 TIMEOUT = 60
@@ -38,7 +38,7 @@ def chart_times(index):
 
 def symbol_keys(reader):
     """Symbol name -> reader key. The csv_files reader's keys are file names."""
-    return {key.split(".csv")[0]: key for key in reader.keys}
+    return {symbol_name(key): key for key in reader.keys}
 
 
 def preview(spec, symbol, timeout=TIMEOUT):
@@ -84,10 +84,11 @@ def calculate(spec, symbol):
     run = strategy(strategy.__name__, settings=Settings(**spec["settings"]))
     for name, value in spec["params"].items():
         setattr(run, name, value)
-    reader = ReaderFactory(spec["data"]["reader"], spec["data"]["path"])
-    asset = reader.read_data(symbol_keys(reader)[symbol])
-    # a universe compares all assets, so it reads them all. None without one
-    members = run._members(reader, None)
+    # the symbol may be one that wasn't chosen for the backtests
+    reader = open_reader({**spec["data"], "symbols": [symbol]})
+    asset = reader.read_data(reader.keys[0])
+    # a universe compares the chosen assets, so it reads them all. None without one
+    members = run._members(open_reader(spec["data"]), None)
     result = PandasEngine._processing(asset, run.settings, run.logic, run.postprocessing,
                                       run.custom_stop_size, _member(members, asset[0]), keep_plots=True)
 

@@ -81,6 +81,23 @@ class BaseReader(ABC):
     def read_data(self, key):
         pass
 
+def symbol_name(key):
+    """The symbol of a reader's key. The keys of a folder of CSVs are file names."""
+    return key.split(".csv")[0]
+
+
+def _read_csv(path):
+    """A CSV of prices by date. One without the columns every backtest needs raises ValueError."""
+    data = pd.read_csv(path)
+    missing = [name for name in (C.DATE, C.OPEN, C.HIGH, C.LOW, C.CLOSE) if name not in data.columns]
+    if missing:
+        raise ValueError(f"{os.path.basename(path)} has no column {', '.join(missing)}. The first line must name "
+                         f"Date, Open, High, Low and Close, spelled like this. It names {', '.join(map(str, data.columns[:10]))}")
+    data = data.set_index(C.DATE)
+    data.index = pd.to_datetime(data.index)
+    return data
+
+
 class HDFReader(BaseReader):
     def get_keys(self):
         import h5py
@@ -92,30 +109,22 @@ class HDFReader(BaseReader):
 
 class CSVReader(BaseReader):
     def get_keys(self):
-        assert os.path.isfile(self.path), "You need to specify a file or the path doesnt exist."
+        if not os.path.isfile(self.path):
+            raise ValueError(f"there is no file {self.path!r}")
         return [os.path.basename(self.path).split(".")[0]]
 
     def read_data(self, stock):
-        _temp = pd.read_csv(
-            self.path,
-            index_col="Date",
-        )
-        _temp.index = pd.to_datetime(_temp.index)
-        return (stock, _temp)
+        return (stock, _read_csv(self.path))
 
 class CSVFilesReader(BaseReader):
     def get_keys(self):
-        assert os.path.isdir(self.path), "You need to specify a folder or the path doesnt exist."
-        return os.listdir(self.path)
+        if not os.path.isdir(self.path):
+            raise ValueError(f"there is no folder {self.path!r}")
+        # other files and folders next to the prices aren't stocks
+        return sorted(entry.name for entry in os.scandir(self.path) if entry.is_file() and entry.name.lower().endswith(".csv"))
 
     def read_data(self, file):
-        _fileName = file.split(".csv")[0]
-        file_path = os.path.join(self.path, file)
-        _temp = pd.read_csv(
-            file_path, index_col="Date")
-        _temp.index.name = "Date"
-        _temp.index = pd.to_datetime(_temp.index)
-        return (_fileName, _temp)
+        return (symbol_name(file), _read_csv(os.path.join(self.path, file)))
 
 class ATReader(BaseReader):
     def __init__(self, data):
@@ -129,9 +138,23 @@ class ATReader(BaseReader):
         return (stock, self.data[stock])
 
 class ReaderFactory:
-    def __init__(self, file_type, path_or_data):
+    """
+    Reads prices for a backtest: ReaderFactory("csv_files", "Tests/MultiCharts/data", symbols=["AAPL", "JPM"]).
+    symbols chooses some of the assets, None is all of them.
+    """
+    def __init__(self, file_type, path_or_data, symbols=None):
         self.reader = self._get_reader(file_type, path_or_data)
-        self.keys = self.reader.keys
+        self.keys = self.reader.keys if symbols is None else self._choose(symbols)
+
+    def _choose(self, symbols):
+        if not isinstance(symbols, (list, tuple, set)) or not symbols:
+            raise ValueError("symbols must be a list with at least one symbol")
+        keys = {symbol_name(key): key for key in self.reader.keys}
+        missing = [str(symbol) for symbol in symbols if symbol not in keys]
+        if missing:
+            raise ValueError(f"no prices for {', '.join(missing[:10])}" + (f" and {len(missing) - 10} more" if len(missing) > 10 else ""))
+        # in the reader's order, so the result doesn't depend on how they were listed
+        return [key for name, key in keys.items() if name in symbols]
 
     def _get_reader(self, file_type, path_or_data):
         file_type = file_type.lower()

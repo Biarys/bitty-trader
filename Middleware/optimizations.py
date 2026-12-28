@@ -44,7 +44,7 @@ from Backtest.settings import Settings
 from Backtest.statistics import UNITS
 from Backtest.walk_forward import make_windows, walk_forward
 from .runs import (DONE, FAILED, QUEUED, RUNNING, JobFolder, _check, _check_param, _json_number, _now, _read_json,
-                   _save_code, _set_status, _write_json, check_needs, save_finished_run, strategy_params)
+                   _save_code, _set_status, _write_json, check_needs, open_reader, save_finished_run, strategy_params)
 from .strategy_code import load_strategy
 
 STOPPED = "stopped"
@@ -209,7 +209,7 @@ def _optimize(folder, workers, should_stop=lambda: False, runs=None):
         spec = _read_json(os.path.join(folder, "spec.json"))
         strategy = load_strategy(spec["strategy"])
         _save_code(folder, spec["strategy"])   # it may have been edited while this was queued
-        reader = ReaderFactory(spec["data"]["reader"], spec["data"]["path"])
+        reader = open_reader(spec["data"])
         frames = dict(reader.read_data(key) for key in reader.keys)
         if "walk_forward" in spec:
             _walk_forward(folder, spec, strategy, frames, workers, should_stop, runs)
